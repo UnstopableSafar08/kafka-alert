@@ -12,6 +12,14 @@ if [ ! -x "$PYTHON_BIN" ]; then
     PYTHON_BIN="python3"
 fi
 
+# Load environment variables from .env file if present
+if [ -f "$SCRIPT_DIR/.env" ]; then
+    set -a
+    source "$SCRIPT_DIR/.env"
+    set +a
+    echo "Loaded environment from .env"
+fi
+
 echo "Starting Kafka Topic Lag Monitor..."
 
 # Function to stop existing monitor
