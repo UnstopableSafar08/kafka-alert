@@ -1,0 +1,204 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="color-scheme" content="dark">
+    <meta name="supported-color-schemes" content="dark">
+    <title>Kafka Lag Alert [prod-primary]: 3 group(s) with lag</title>
+    <style>
+        details > summary { list-style: none; }
+        details > summary::-webkit-details-marker { display: none; }
+        .ra-chevron { display: inline-block; transition: transform 0.2s ease; }
+        details[open] .ra-chevron { transform: rotate(90deg); }
+        details[open] .ra-open-label { display: none !important; }
+        details[open] .ra-close-label { display: inline !important; }
+    </style>
+</head>
+<body style="margin: 0; padding: 0; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;">
+    <table role="presentation" width="100%" cellspacing="0" cellpadding="0">
+        <tr>
+            <td align="center" style="padding: 32px 12px;">
+                <table role="presentation" width="680" cellspacing="0" cellpadding="0" style="width: 100%; max-width: 680px; background-color: #111827; border: 1px solid #1f2937; border-radius: 14px; overflow: hidden;">
+                    <!-- Severity accent bar -->
+                    <tr>
+                        <td style="height: 4px; background-color: #f87171; font-size: 0; line-height: 0;">&nbsp;</td>
+                    </tr>
+
+                    <!-- Header -->
+                    <tr>
+                        <td style="background-color: #0f172a; padding: 28px;">
+                            <table role="presentation" width="100%" cellspacing="0" cellpadding="0">
+                                <tr>
+                                    <td valign="top">
+                                        <div style="color: #64748b; font-size: 10px; font-weight: 700; letter-spacing: 2px; text-transform: uppercase;">Kafka Observability</div>
+                                        <div style="color: #f8fafc; font-size: 24px; font-weight: 700; letter-spacing: -0.3px; margin-top: 8px;">Consumer Group Lag Report</div>
+                                        <div style="color: #94a3b8; font-size: 12px; margin-top: 10px;">Cluster: prod-primary &nbsp;&middot;&nbsp; 2026-12-04 10:00:00 &nbsp;&middot;&nbsp; Threshold &ge; 1 &nbsp;&middot;&nbsp; 3 brokers monitored</div>
+                                    </td>
+                                    <td valign="top" align="right" style="padding-left: 16px;">
+                                        <span style="display: inline-block; padding: 7px 14px; border-radius: 999px; background-color: #2b1416; border: 1px solid #7f1d1d; color: #f87171; font-size: 11px; font-weight: 700; letter-spacing: 1px;">CRITICAL</span>
+                                    </td>
+                                </tr>
+                            </table>
+                        </td>
+                    </tr>
+
+                    <!-- Summary stats -->
+                    
+                    <tr>
+                        <td style="padding: 20px 28px 4px 28px;">
+                            <table role="presentation" width="100%" cellspacing="0" cellpadding="0">
+                                <tr>
+                                    <td width="33.33%" valign="top" style="padding-right: 8px;">
+                                        <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background-color: #1e293b; border: 1px solid #334155; border-radius: 10px;">
+                                            <tr>
+                                                <td style="padding: 14px 16px;">
+                                                    <div style="color: #94a3b8; font-size: 10px; font-weight: 700; letter-spacing: 0.8px; text-transform: uppercase;">Groups Checked</div>
+                                                    <div style="color: #f8fafc; font-size: 24px; font-weight: 700; margin-top: 6px;">42</div>
+                                                </td>
+                                            </tr>
+                                        </table>
+                                    </td>
+                                    <td width="33.33%" valign="top" style="padding-right: 8px;">
+                                        <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background-color: #1e293b; border: 1px solid #334155; border-radius: 10px;">
+                                            <tr>
+                                                <td style="padding: 14px 16px;">
+                                                    <div style="color: #94a3b8; font-size: 10px; font-weight: 700; letter-spacing: 0.8px; text-transform: uppercase;">Alerting</div>
+                                                    <div style="color: #f87171; font-size: 24px; font-weight: 700; margin-top: 6px;">3</div>
+                                                </td>
+                                            </tr>
+                                        </table>
+                                    </td>
+                                    <td width="33.33%" valign="top">
+                                        <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background-color: #1e293b; border: 1px solid #334155; border-radius: 10px;">
+                                            <tr>
+                                                <td style="padding: 14px 16px;">
+                                                    <div style="color: #94a3b8; font-size: 10px; font-weight: 700; letter-spacing: 0.8px; text-transform: uppercase;">Resolved</div>
+                                                    <div style="color: #4ade80; font-size: 24px; font-weight: 700; margin-top: 6px;">1</div>
+                                                </td>
+                                            </tr>
+                                        </table>
+                                    </td>
+                                </tr>
+                            </table>
+                        </td>
+                    </tr>
+
+                    <!-- Active alerts -->
+                    
+                    <tr>
+                        <td style="padding: 16px 28px 4px 28px;">
+                            <table role="presentation" width="100%" cellspacing="0" cellpadding="0">
+                                <tr>
+                                    <td style="padding: 8px 0 10px 0;">
+                                        <span style="color: #f87171; font-size: 13px;">&#9679;</span>
+                                        <span style="color: #f1f5f9; font-size: 14px; font-weight: 700;">&nbsp;Consumer Groups With Lag</span>
+                                        <span style="color: #94a3b8; font-size: 12px; font-weight: 600;">&nbsp;&middot;&nbsp;3</span>
+                                    </td>
+                                </tr>
+                                <tr>
+                                    <td style="background-color: #0f172a; border: 1px solid #1f2937; border-radius: 10px; padding: 0; overflow: hidden;">
+                                        <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="font-size: 12px; table-layout: fixed; border-collapse: collapse;">
+                                            <colgroup>
+                                                <col style="width: 60%;">
+                                                <col style="width: 40%;">
+                                            </colgroup>
+                                            <tr style="background-color: #1e293b;">
+                                                <td width="60%" style="color: #94a3b8; font-weight: 700; padding: 10px 16px; font-family: 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace; font-size: 10px; letter-spacing: 0.8px; text-transform: uppercase; width: 60%; border-bottom: 1px solid #334155;">Consumer Group</td>
+                                                <td width="40%" style="color: #94a3b8; font-weight: 700; padding: 10px 16px; font-family: 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace; font-size: 10px; letter-spacing: 0.8px; text-transform: uppercase; text-align: right; width: 40%; border-bottom: 1px solid #334155;">Lag</td>
+                                            </tr>
+                                            
+                                <tr style="background-color: #111827;">
+                                    <td width="60%" style="color: #e2e8f0; font-family: 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace; font-size: 12px; padding: 12px 16px; border-bottom: 1px solid #1f2937; width: 60%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">completePendingCommissionsA...</td>
+                                    <td width="40%" style="color: #f87171; font-family: 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace; font-size: 13px; padding: 12px 16px; border-bottom: 1px solid #1f2937; font-weight: 700; width: 40%; text-align: right;">15000</td>
+                                </tr>
+                                <tr style="background-color: #0f172a;">
+                                    <td width="60%" style="color: #e2e8f0; font-family: 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace; font-size: 12px; padding: 12px 16px; border-bottom: 1px solid #1f2937; width: 60%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">order-events-consumer</td>
+                                    <td width="40%" style="color: #fbbf24; font-family: 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace; font-size: 13px; padding: 12px 16px; border-bottom: 1px solid #1f2937; font-weight: 700; width: 40%; text-align: right;">120</td>
+                                </tr>
+                                <tr style="background-color: #111827;">
+                                    <td width="60%" style="color: #e2e8f0; font-family: 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace; font-size: 12px; padding: 12px 16px; border-bottom: 1px solid #1f2937; width: 60%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">inventory-sync-consumer</td>
+                                    <td width="40%" style="color: #fb923c; font-family: 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace; font-size: 13px; padding: 12px 16px; border-bottom: 1px solid #1f2937; font-weight: 700; width: 40%; text-align: right;">2450</td>
+                                </tr>
+                                        </table>
+                                    </td>
+                                </tr>
+                            </table>
+                        </td>
+                    </tr>
+
+                    <!-- Resolved groups -->
+                    
+                    <tr>
+                        <td style="padding: 16px 28px 4px 28px;">
+                            <table role="presentation" width="100%" cellspacing="0" cellpadding="0">
+                                <tr>
+                                    <td style="padding: 8px 0 10px 0;">
+                                        <span style="color: #4ade80; font-size: 13px;">&#9679;</span>
+                                        <span style="color: #f1f5f9; font-size: 14px; font-weight: 700;">&nbsp;Lag Cleared (Resolved)</span>
+                                        <span style="color: #94a3b8; font-size: 12px; font-weight: 600;">&nbsp;&middot;&nbsp;1</span>
+                                    </td>
+                                </tr>
+                                <tr>
+                                    <td style="background-color: #0f172a; border: 1px solid #1f2937; border-radius: 10px; padding: 0; overflow: hidden;">
+                                        <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="font-size: 12px; table-layout: fixed; border-collapse: collapse;">
+                                            <colgroup>
+                                                <col style="width: 60%;">
+                                                <col style="width: 40%;">
+                                            </colgroup>
+                                            <tr style="background-color: #1e293b;">
+                                                <td width="60%" style="color: #94a3b8; font-weight: 700; padding: 10px 16px; font-family: 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace; font-size: 10px; letter-spacing: 0.8px; text-transform: uppercase; width: 60%; border-bottom: 1px solid #334155;">Consumer Group</td>
+                                                <td width="40%" style="color: #94a3b8; font-weight: 700; padding: 10px 16px; font-family: 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace; font-size: 10px; letter-spacing: 0.8px; text-transform: uppercase; text-align: right; width: 40%; border-bottom: 1px solid #334155;">Lag Cleared</td>
+                                            </tr>
+                                            
+                                <tr style="background-color: #111827;">
+                                    <td width="60%" style="color: #e2e8f0; font-family: 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace; font-size: 12px; padding: 12px 16px; border-bottom: 1px solid #1f2937; width: 60%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">payment-settlement-consumer-v2</td>
+                                    <td width="40%" style="color: #4ade80; font-family: 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace; font-size: 13px; padding: 12px 16px; border-bottom: 1px solid #1f2937; font-weight: 700; width: 40%; text-align: right;">0 <span style="color: #86efac; font-weight: 400;">(cleared)</span></td>
+                                </tr>
+                                        </table>
+                                    </td>
+                                </tr>
+                            </table>
+                        </td>
+                    </tr>
+
+                    <!-- Recommended actions (collapsible dropdown) -->
+                    <tr>
+                        <td style="padding: 20px 28px 8px 28px;">
+                            <details>
+                                <summary style="cursor: pointer; list-style: none; background-color: #1e293b; border-left: 3px solid #f87171; border-radius: 8px; padding: 14px 18px; color: #f1f5f9; font-size: 13px; font-weight: 700;">
+                                    <span class="ra-chevron" style="color: #f87171; font-size: 12px;">&#9656;</span>
+                                    &nbsp;Recommended Actions
+                                    <span class="ra-open-label" style="float: right; color: #94a3b8; font-size: 11px; font-weight: 400;">Click to expand</span>
+                                    <span class="ra-close-label" style="display: none; float: right; color: #94a3b8; font-size: 11px; font-weight: 400;">Click to collapse</span>
+                                </summary>
+                                <div style="background-color: #1e293b; border-left: 3px solid #f87171; border-radius: 0 0 8px 8px; padding: 14px 18px; margin-top: 2px;">
+                                    <table role="presentation" width="100%" cellspacing="0" cellpadding="0">
+                                        <tr><td style="color: #cbd5e1; font-size: 13px; line-height: 24px;">&bull;&nbsp; Check consumer group health and status</td></tr>
+                                        <tr><td style="color: #cbd5e1; font-size: 13px; line-height: 24px;">&bull;&nbsp; Verify consumers are actively processing messages</td></tr>
+                                        <tr><td style="color: #cbd5e1; font-size: 13px; line-height: 24px;">&bull;&nbsp; Review consumer logs for errors or paused partitions</td></tr>
+                                        <tr><td style="color: #cbd5e1; font-size: 13px; line-height: 24px;">&bull;&nbsp; Scale consumer instances if lag continues to grow</td></tr>
+                                    </table>
+                                </div>
+                            </details>
+                        </td>
+                    </tr>
+
+                    <!-- Footer -->
+                    <tr>
+                        <td style="background-color: #0f172a; border-top: 1px solid #1f2937; padding: 18px 28px;">
+                            <table role="presentation" width="100%" cellspacing="0" cellpadding="0">
+                                <tr>
+                                    <td style="color: #64748b; font-size: 11px;">Generated by <span style="color: #94a3b8; font-weight: 600;">Kafka Consumer Group Lag Monitor</span></td>
+                                    <td align="right" style="color: #64748b; font-size: 11px;">Cluster: prod-primary</td>
+                                </tr>
+                            </table>
+                        </td>
+                    </tr>
+                </table>
+            </td>
+        </tr>
+    </table>
+</body>
+</html>

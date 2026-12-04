@@ -1,0 +1,11 @@
+62f22742b58a1a33014a2b6b706588a8d7e2a88ae7bd1a6ebe8c992928483775  wheels/certifi-2026.7.22-py3-none-any.whl
+39229c222445415db07a0be4dff8ad1addc3126644d7aa72d73f1575b637d69e  wheels/charset_normalizer-3.5.3-cp39-cp39-manylinux1_x86_64.manylinux_2_28_x86_64.manylinux_2_5_x86_64.whl
+2f2d973d3c79fbd1066d63d1bafb2ade66934c0840ed149f6fac13c3fdf80793  wheels/charset_normalizer-3.5.3-cp39-cp39-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl
+ab7ae7122974553370f0bdb919e1a960b2cd1bc1ef0276416d896db81c14582c  wheels/idna-3.20-py3-none-any.whl
+a415f1d0bf3c890aef37de6d6f7aa5f1f2d41aad320e8f8ce97b284c6a287b9d  wheels/kafka_python-3.0.13-py3-none-any.whl
+9655943313a94722b7774661c21049070f6bbb0a1516bf02f7c8d5d9201514cd  wheels/pip-25.3-py3-none-any.whl
+2462f94637a34fd532264295e186976db0f5d453d1cdd31473c85a6a161affb6  wheels/requests-2.32.5-py3-none-any.whl
+bf272323e553dfb2e87d9bfd225ca7b0f467b919d7bbd355436d3fd37cb0acd4  wheels/urllib3-2.6.3-py3-none-any.whl
+09fc05779efc2874957db1c652578a2600416bbe12494fd3daf49d2165c0ee82  requirements.txt
+a0e8df42ee9c5942339dce6e77f76b2159c6ee00a4e7ec94b8dd7c40ffe7484c  install-offline.sh
+ff02c5764a298c4b342b7e989659ec2e4c51507d4714e999423bc89cc1963232  README.md
