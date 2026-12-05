@@ -44,3 +44,4 @@ build/
 
 # test credentials (never commit real credentials)
 test-cred.txt
+todo.txt

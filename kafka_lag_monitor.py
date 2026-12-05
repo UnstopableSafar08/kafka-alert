@@ -20,10 +20,57 @@ import json
 import os
 import re
 import html
+import tempfile
+import threading
+from datetime import datetime, timedelta, timezone as dt_timezone
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart
 from kafka import KafkaAdminClient
+
+try:  # Python 3.9+ (EL9 default)
+    from zoneinfo import ZoneInfo
+except ImportError:  # pragma: no cover - very old Python
+    ZoneInfo = None
+
+
+DEFAULT_TIMEZONE = "Asia/Kathmandu"
+
+
+def _resolve_timezone(name):
+    """Return (tzinfo, resolved_name); fall back to Nepal time on failure."""
+    if ZoneInfo is not None:
+        try:
+            return ZoneInfo(name), name
+        except Exception as exc:
+            print(f"[CONFIG] Timezone {name!r} unavailable ({exc}); "
+                  f"using {DEFAULT_TIMEZONE}")
+            try:
+                return ZoneInfo(DEFAULT_TIMEZONE), DEFAULT_TIMEZONE
+            except Exception:
+                pass
+    # Fixed +05:45 fallback (Asia/Kathmandu has no DST)
+    return dt_timezone(timedelta(hours=5, minutes=45)), DEFAULT_TIMEZONE
+
+
+def _timezone_abbreviation(tz, name):
+    """Short label shown next to timestamps (NPT for Asia/Kathmandu)."""
+    if name == "Asia/Kathmandu":
+        return "NPT"
+    now = datetime.now(tz)
+    label = now.strftime("%Z")
+    if label and not label.startswith(("+", "-")):
+        return label
+    offset = now.utcoffset() or timedelta(0)
+    total_minutes = int(offset.total_seconds() // 60)
+    sign = "+" if total_minutes >= 0 else "-"
+    total_minutes = abs(total_minutes)
+    return f"UTC{sign}{total_minutes // 60:02d}:{total_minutes % 60:02d}"
+
+
+TIMEZONE_NAME = (os.environ.get("KAFKA_ALERT_TIMEZONE") or DEFAULT_TIMEZONE).strip()
+TIMEZONE, TIMEZONE_NAME = _resolve_timezone(TIMEZONE_NAME)
+TIMEZONE_ABBR = _timezone_abbreviation(TIMEZONE, TIMEZONE_NAME)
 
 
 def _env_flag(name, default):
@@ -46,6 +93,27 @@ def _env_int(name, default):
         return default
 
 
+def format_ts_12h(ts=None):
+    """Format timestamp in the configured timezone: 'YYYY-MM-DD hh:mm:ss AM/PM TZ'."""
+    moment = datetime.fromtimestamp(time.time() if ts is None else ts, tz=TIMEZONE)
+    return f"{moment.strftime('%Y-%m-%d %I:%M:%S %p')} {TIMEZONE_ABBR}"
+
+
+def format_next_check_12h(interval_seconds):
+    """Format next check time as 12-hour clock: 'hh:mm AM/PM TZ'."""
+    moment = datetime.fromtimestamp(time.time() + interval_seconds, tz=TIMEZONE)
+    return f"{moment.strftime('%I:%M %p')} {TIMEZONE_ABBR}"
+
+
+def format_next_alert_fire(interval_seconds):
+    """Format next alert fire time as 12-hour clock: 'hh:mm AM/PM TZ'."""
+    moment = datetime.fromtimestamp(time.time() + interval_seconds, tz=TIMEZONE)
+    return f"{moment.strftime('%I:%M %p')} {TIMEZONE_ABBR}"
+
+
+
+
+
 # =============================================================================
 # CONFIGURATION
 # =============================================================================
@@ -63,6 +131,16 @@ def _env_int(name, default):
 #
 # List all 3+ brokers per cluster so one failed broker does not make the whole
 # cluster unreachable.
+#
+# Optional per-cluster security overrides (default: plaintext, no auth):
+#   "security_protocol": "SSL" | "SASL_PLAINTEXT" | "SASL_SSL"
+#   "sasl_mechanism":    "PLAIN" | "SCRAM-SHA-256" | "SCRAM-SHA-512"
+#   "sasl_username":     "..."
+#   "sasl_password":     "..."   (prefer KAFKA_CLUSTERS_JSON / env over source)
+#   "ssl_cafile":        "/etc/kafka/ca.pem"
+#   "ssl_certfile":      "/etc/kafka/client.pem"  (mTLS, optional)
+#   "ssl_keyfile":       "/etc/kafka/client.key"  (mTLS, optional)
+#   "ssl_check_hostname": true
 KAFKA_CLUSTERS = [
     {
         "name": "prod-primary",
@@ -72,17 +150,37 @@ KAFKA_CLUSTERS = [
             "10.13.134.163:9092",
         ],
     },
-    # Example second cluster - uncomment and update:
+    # Example second cluster with SASL_SSL - uncomment and update:
     # {
-    #     "name": "prod-secondary",
+    #     "name": "prod-secure",
     #     "brokers": [
-    #         "10.13.134.171:9092",
-    #         "10.13.134.172:9092",
-    #         "10.13.134.173:9092",
+    #         "10.13.134.181:9093",
+    #         "10.13.134.182:9093",
+    #         "10.13.134.183:9093",
     #     ],
-    #     "consumer_groups": None,
+    #     "security_protocol": "SASL_SSL",
+    #     "sasl_mechanism": "SCRAM-SHA-512",
+    #     "sasl_username": "kafka-alert",
+    #     "sasl_password": "REPLACE_ME",
+    #     "ssl_cafile": "/etc/kafka/ca.pem",
+    #     "ssl_check_hostname": True,
     # },
 ]
+
+# Optional: define clusters as JSON in the environment instead of editing this
+# file (keeps credentials out of source control when used with a secret store).
+# Example:
+#   KAFKA_CLUSTERS_JSON='[{"name":"prod","brokers":["b1:9093"],"security_protocol":"SASL_SSL",...}]'
+_clusters_json = os.environ.get("KAFKA_CLUSTERS_JSON", "").strip()
+if _clusters_json:
+    try:
+        _parsed_clusters = json.loads(_clusters_json)
+        if isinstance(_parsed_clusters, list):
+            KAFKA_CLUSTERS = _parsed_clusters
+        else:
+            print("[CONFIG] KAFKA_CLUSTERS_JSON must be a JSON array - using built-in KAFKA_CLUSTERS")
+    except Exception as exc:
+        print(f"[CONFIG] Ignoring invalid KAFKA_CLUSTERS_JSON: {exc} - using built-in KAFKA_CLUSTERS")
 
 # Consumer groups to monitor (set to None to monitor all groups, or specify list).
 # This applies to every cluster unless the cluster defines "consumer_groups".
@@ -91,13 +189,30 @@ CONSUMER_GROUPS_TO_MONITOR = None  # Monitor all groups
 # Alert threshold: lag per group will trigger alert if >= this value
 LAG_THRESHOLD = 1
 
-# Check interval in seconds
+# Maximum groups listed on one alert card. Keeps Teams webhook payloads small
+# and email bodies readable; every group is still written to the log file.
+MAX_GROUPS_IN_CARD = max(
+    1, min(_env_int("KAFKA_ALERT_MAX_GROUPS_IN_CARD", 30), 100)
+)
+
+# Consumer-group lag check interval in seconds
 CHECK_INTERVAL = 300  # 5 minutes for production
+
+# Broker health checks run on their own faster loop, so a recovered broker is
+# detected (and the recovery alert sent) within this interval instead of
+# waiting for the next lag scan. Override with the env var below.
+BROKER_CHECK_INTERVAL = max(
+    5, _env_int("KAFKA_ALERT_BROKER_CHECK_INTERVAL", 60)
+)
 
 # State files. With multiple clusters, each file stores one entry per cluster.
 # Relative paths are fine for local runs; systemd overrides them with absolute
 # paths under /var/lib/kafka-alert.
 STATE_FILE = os.environ.get("KAFKA_ALERT_STATE_FILE", "kafka_lag_monitor_state.json")
+
+# Log file configuration
+LOG_FILE = os.environ.get("KAFKA_ALERT_LOG_FILE", "kafka_lag_monitor.log")
+LOG_LEVEL = os.environ.get("KAFKA_ALERT_LOG_LEVEL", "INFO").upper()  # DEBUG, INFO, WARNING, ERROR
 
 # Broker / cluster health monitoring
 BROKER_HEALTH_ENABLED = True
@@ -110,6 +225,253 @@ BROKER_REALERT_INTERVAL = 1800          # Re-alert every 30 min while still unhe
 
 
 # =============================================================================
+# KAFKA SECURITY / AUTHENTICATION
+# =============================================================================
+# Defaults keep plaintext, unauthenticated clusters working. For TLS/SASL set
+# the variables below or add per-cluster overrides to KAFKA_CLUSTERS.
+#
+#   security_protocol : PLAINTEXT | SSL | SASL_PLAINTEXT | SASL_SSL
+#   sasl_mechanism    : PLAIN | SCRAM-SHA-256 | SCRAM-SHA-512
+KAFKA_SECURITY_PROTOCOL = os.environ.get(
+    "KAFKA_ALERT_SECURITY_PROTOCOL", "PLAINTEXT"
+).strip().upper()
+KAFKA_SASL_MECHANISM = os.environ.get(
+    "KAFKA_ALERT_SASL_MECHANISM", "PLAIN"
+).strip().upper()
+KAFKA_SASL_USERNAME = os.environ.get("KAFKA_ALERT_SASL_USERNAME", "")
+KAFKA_SASL_PASSWORD = os.environ.get("KAFKA_ALERT_SASL_PASSWORD", "")
+KAFKA_SSL_CAFILE = os.environ.get("KAFKA_ALERT_SSL_CAFILE", "")
+KAFKA_SSL_CERTFILE = os.environ.get("KAFKA_ALERT_SSL_CERTFILE", "")
+KAFKA_SSL_KEYFILE = os.environ.get("KAFKA_ALERT_SSL_KEYFILE", "")
+KAFKA_SSL_KEY_PASSWORD = os.environ.get("KAFKA_ALERT_SSL_KEY_PASSWORD", "")
+KAFKA_SSL_CHECK_HOSTNAME = _env_flag("KAFKA_ALERT_SSL_CHECK_HOSTNAME", True)
+KAFKA_REQUEST_TIMEOUT_MS = _env_int("KAFKA_ALERT_REQUEST_TIMEOUT_MS", 10000)
+
+KAFKA_VALID_SECURITY_PROTOCOLS = ("PLAINTEXT", "SSL", "SASL_PLAINTEXT", "SASL_SSL")
+KAFKA_VALID_SASL_MECHANISMS = ("PLAIN", "SCRAM-SHA-256", "SCRAM-SHA-512")
+KAFKA_CLUSTER_SECURITY_KEYS = (
+    "security_protocol", "sasl_mechanism", "sasl_username", "sasl_password",
+    "ssl_cafile", "ssl_certfile", "ssl_keyfile", "ssl_key_password",
+    "ssl_check_hostname",
+)
+
+
+# =============================================================================
+# LOGGING UTILITIES
+# =============================================================================
+
+_LOG_LEVELS = {"DEBUG": 10, "INFO": 20, "WARNING": 30, "ERROR": 40}
+_CURRENT_LOG_LEVEL = _LOG_LEVELS.get(LOG_LEVEL, 20)
+_LOG_PERMISSIONS_CHECKED = False
+_LOG_LOCK = threading.Lock()
+
+
+def _clean_text(value):
+    """Remove control characters that could spoof log lines or headers."""
+    return re.sub(r"[\x00-\x1f\x7f]+", " ", str(value)).strip()
+
+
+def _secret_values():
+    """Return configured secrets so log lines never leak them."""
+    values = []
+    for name in ("SMTP_PASSWORD", "KAFKA_SASL_PASSWORD", "KAFKA_SSL_KEY_PASSWORD"):
+        value = globals().get(name, "")
+        if value and value != "REPLACE_WITH_APP_PASSWORD":
+            values.append(str(value))
+
+    # Per-cluster overrides are not module globals; collect them too so an
+    # exception message can never leak a cluster-specific credential.
+    for cluster in globals().get("KAFKA_CLUSTERS", []):
+        if not isinstance(cluster, dict):
+            continue
+        for key in ("sasl_password", "ssl_key_password"):
+            value = cluster.get(key)
+            if value:
+                values.append(str(value))
+
+    webhook = globals().get("TEAMS_WEBHOOK_URL", "")
+    if webhook and "REPLACE_WITH" not in str(webhook):
+        values.append(str(webhook))
+    return values
+
+
+def _redact_secrets(value):
+    """Replace known secrets (passwords, webhook URLs) inside a log value."""
+    text = str(value)
+    for secret in _secret_values():
+        if len(secret) >= 4:
+            text = text.replace(secret, "***")
+    return text
+
+
+def _single_line(value):
+    """Prevent log injection: collapse CR/LF and redact secrets."""
+    return _redact_secrets(value).replace("\r", " ").replace("\n", " ")
+
+
+def _ensure_log_permissions():
+    """Restrict the log file to the service account (0600) once per process."""
+    global _LOG_PERMISSIONS_CHECKED
+    if _LOG_PERMISSIONS_CHECKED:
+        return
+    _LOG_PERMISSIONS_CHECKED = True
+    try:
+        if os.path.exists(LOG_FILE):
+            os.chmod(LOG_FILE, 0o600)
+    except OSError:
+        pass
+
+
+def _write_log(level, message, **extra):
+    """Write a structured log entry to the log file with 12-hour timestamp."""
+    if _LOG_LEVELS.get(level, 20) < _CURRENT_LOG_LEVEL:
+        return
+
+    timestamp = format_ts_12h()
+    # Build structured log line (single-line, secrets redacted)
+    log_parts = [f"[{timestamp}] [{level}] {_single_line(message)}"]
+    if extra:
+        extra_str = " ".join(f"{k}={_single_line(v)}" for k, v in extra.items())
+        log_parts.append(f" | {extra_str}")
+
+    log_line = "".join(log_parts)
+
+    with _LOG_LOCK:
+        # Print to stdout as well
+        print(log_line)
+
+        # Write to log file with owner-only permissions on first creation.
+        # O_NOFOLLOW prevents writing through a symlink planted at LOG_FILE.
+        try:
+            directory = os.path.dirname(os.path.abspath(LOG_FILE))
+            if directory:
+                os.makedirs(directory, exist_ok=True)
+            flags = os.O_APPEND | os.O_CREAT | os.O_WRONLY
+            flags |= getattr(os, "O_NOFOLLOW", 0)
+            fd = os.open(LOG_FILE, flags, 0o600)
+            with os.fdopen(fd, "a") as f:
+                f.write(log_line + "\n")
+            _ensure_log_permissions()
+        except Exception as e:
+            # Fallback to stderr if file write fails
+            print(f"[LOG ERROR] Failed to write to {LOG_FILE}: {e}")
+
+
+def log_info(message, **extra):
+    _write_log("INFO", message, **extra)
+
+
+def log_warning(message, **extra):
+    _write_log("WARNING", message, **extra)
+
+
+def log_error(message, **extra):
+    _write_log("ERROR", message, **extra)
+
+
+def log_debug(message, **extra):
+    _write_log("DEBUG", message, **extra)
+
+
+def log_broker_health(cluster_name, status, healthy_count, total_count, duration_ms, **extra):
+    """Log broker health check results."""
+    log_info(
+        "Broker health check completed",
+        cluster=cluster_name,
+        status=status.upper(),
+        healthy=f"{healthy_count}/{total_count}",
+        duration_ms=duration_ms,
+        **extra
+    )
+
+
+def log_consumer_group_lag(cluster_name, group_id, lag, threshold, alerting=False,
+                           topics=None, **extra):
+    """Log consumer group lag information together with the topics it reads."""
+    if isinstance(topics, (list, tuple, set)):
+        topics = ",".join(sorted(str(topic) for topic in topics)) if topics else "none"
+    elif topics is None:
+        topics = "unknown"
+    log_info(
+        "Consumer group lag checked",
+        cluster=cluster_name,
+        group=group_id,
+        topics=topics,
+        lag=lag,
+        threshold=threshold,
+        alerting="YES" if alerting else "NO",
+        **extra
+    )
+
+
+def log_cluster_check_start(cluster_name, broker_count, interval_seconds):
+    """Log the start of a consumer-group lag check with next check time."""
+    next_check = format_next_check_12h(interval_seconds)
+    next_alert = format_next_alert_fire(interval_seconds)
+    log_info(
+        "Lag check started",
+        cluster=cluster_name,
+        brokers=broker_count,
+        next_check=next_check,
+        next_alert_fire=next_alert
+    )
+
+
+def log_health_check_start(cluster_name, broker_count, interval_seconds):
+    """Log the start of a broker health check with next check time."""
+    next_check = format_next_check_12h(interval_seconds)
+    next_alert = format_next_alert_fire(interval_seconds)
+    log_info(
+        "Broker health check started",
+        cluster=cluster_name,
+        brokers=broker_count,
+        next_check=next_check,
+        next_alert_fire=next_alert
+    )
+
+
+# Latest broker health per cluster, shared between the health and lag loops.
+_BROKER_HEALTH_STATUS = {}
+_BROKER_HEALTH_STATUS_LOCK = threading.Lock()
+
+
+def _record_broker_health_status(cluster_name, status):
+    """Store the latest health status for the lag loop to consult."""
+    with _BROKER_HEALTH_STATUS_LOCK:
+        _BROKER_HEALTH_STATUS[cluster_name] = status
+
+
+def _get_broker_health_status(cluster_name):
+    """Return the latest health status, falling back to the state file."""
+    with _BROKER_HEALTH_STATUS_LOCK:
+        status = _BROKER_HEALTH_STATUS.get(cluster_name)
+    if status is None:
+        status = load_broker_health_state(cluster_name).get("status")
+    return status
+
+
+def log_alert_sent(cluster_name, alert_type, groups_count, channel):
+    """Log when an alert is sent."""
+    log_info(
+        "Alert sent",
+        cluster=cluster_name,
+        type=alert_type,
+        groups=groups_count,
+        channel=channel
+    )
+
+
+def log_lag_resolved(cluster_name, group_id, previous_lag):
+    """Log when lag is resolved/cleared."""
+    log_info(
+        "Lag resolved",
+        cluster=cluster_name,
+        group=group_id,
+        previous_lag=previous_lag
+    )
+
+
+# =============================================================================
 # EMAIL CONFIGURATION
 # =============================================================================
 
@@ -117,19 +479,26 @@ EMAIL_ENABLED = _env_flag("KAFKA_ALERT_EMAIL_ENABLED", True)
 
 # All values below can be overridden in /etc/sysconfig/kafka-alert, so the same
 # code works for Gmail (testing) and an internal SMTP relay (offline production).
-SMTP_SERVER = os.environ.get("KAFKA_ALERT_SMTP_SERVER", "smtp.gmail.com")
+SMTP_SERVER = _clean_text(os.environ.get("KAFKA_ALERT_SMTP_SERVER", "smtp.gmail.com"))
 SMTP_PORT_PRIMARY = _env_int("KAFKA_ALERT_SMTP_PORT_PRIMARY", 587)
 SMTP_PORT_FALLBACK = _env_int("KAFKA_ALERT_SMTP_PORT_FALLBACK", 465)
 SMTP_USERNAME = os.environ.get("KAFKA_ALERT_SMTP_USERNAME", "kafka-alerts@example.com")
 SMTP_PASSWORD = os.environ.get("KAFKA_ALERT_SMTP_PASSWORD", "REPLACE_WITH_APP_PASSWORD")  # App password
-EMAIL_FROM = os.environ.get("KAFKA_ALERT_EMAIL_FROM", SMTP_USERNAME or "kafka-alerts@example.com")
+EMAIL_FROM = _clean_text(os.environ.get("KAFKA_ALERT_EMAIL_FROM", SMTP_USERNAME or "kafka-alerts@example.com"))
 EMAIL_TO = [
-    address.strip()
+    _clean_text(address)
     for address in os.environ.get("KAFKA_ALERT_EMAIL_TO", "ops@example.com").split(",")
     if address.strip()
 ]
+EMAIL_TO = [address for address in EMAIL_TO if "@" in address]
 if not EMAIL_TO:
     EMAIL_TO = ["ops@example.com"]
+
+# SMTP transport security (production defaults: verify certificates, never
+# send AUTH credentials over an unencrypted connection).
+SMTP_TIMEOUT_SECONDS = _env_int("KAFKA_ALERT_SMTP_TIMEOUT", 30)
+SMTP_VERIFY_TLS = _env_flag("KAFKA_ALERT_SMTP_VERIFY_TLS", True)
+SMTP_ALLOW_INSECURE_AUTH = _env_flag("KAFKA_ALERT_SMTP_ALLOW_INSECURE_AUTH", False)
 
 
 # --- Microsoft 365 / Outlook SMTP Configuration (production) ---
@@ -162,10 +531,11 @@ if not EMAIL_TO:
 # =============================================================================
 
 TEAMS_ENABLED = _env_flag("KAFKA_ALERT_TEAMS_ENABLED", True)
-TEAMS_WEBHOOK_URL = os.environ.get(
+TEAMS_WEBHOOK_URL = _clean_text(os.environ.get(
     "KAFKA_ALERT_TEAMS_WEBHOOK_URL",
     "https://REPLACE_WITH_YOUR_TEAMS_WEBHOOK_URL"
-)
+))
+TEAMS_TIMEOUT_SECONDS = _env_int("KAFKA_ALERT_TEAMS_TIMEOUT", 15)
 
 
 # =============================================================================
@@ -182,6 +552,89 @@ def truncate_group_name(group_name: str, max_length: int = 30) -> str:
     return group_name
 
 
+def _as_bool(value, default=True):
+    """Interpret booleans from dicts/env with a safe default."""
+    if isinstance(value, bool):
+        return value
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return default
+    return str(value).strip().lower() in ("1", "true", "yes", "on")
+
+
+def build_kafka_security_config(cluster=None):
+    """Build kafka-python TLS/SASL settings from globals plus cluster overrides.
+
+    Returns an empty-ish config for the default PLAINTEXT, no-auth setup, so
+    existing clusters keep working unchanged.
+    """
+    overrides = {}
+    if isinstance(cluster, dict) and isinstance(cluster.get("security"), dict):
+        overrides = cluster["security"]
+
+    def pick(key, default):
+        value = overrides.get(key, default)
+        if value is None or (isinstance(value, str) and not value.strip()):
+            return default
+        return value
+
+    protocol = str(pick("security_protocol", KAFKA_SECURITY_PROTOCOL)).strip().upper()
+    if protocol not in KAFKA_VALID_SECURITY_PROTOCOLS:
+        log_warning("Invalid Kafka security_protocol; using PLAINTEXT",
+                    protocol=protocol)
+        protocol = "PLAINTEXT"
+
+    config = {"security_protocol": protocol}
+
+    if protocol in ("SASL_PLAINTEXT", "SASL_SSL"):
+        mechanism = str(pick("sasl_mechanism", KAFKA_SASL_MECHANISM)).strip().upper()
+        if mechanism not in KAFKA_VALID_SASL_MECHANISMS:
+            log_warning("Invalid Kafka SASL mechanism; using PLAIN",
+                        mechanism=mechanism)
+            mechanism = "PLAIN"
+        username = str(pick("sasl_username", KAFKA_SASL_USERNAME) or "")
+        password = str(pick("sasl_password", KAFKA_SASL_PASSWORD) or "")
+        config["sasl_mechanism"] = mechanism
+        if username:
+            config["sasl_plain_username"] = username
+        if password:
+            config["sasl_plain_password"] = password
+        if not username or not password:
+            log_warning("SASL is enabled but username/password is missing")
+
+    if protocol in ("SSL", "SASL_SSL"):
+        cafile = str(pick("ssl_cafile", KAFKA_SSL_CAFILE) or "")
+        certfile = str(pick("ssl_certfile", KAFKA_SSL_CERTFILE) or "")
+        keyfile = str(pick("ssl_keyfile", KAFKA_SSL_KEYFILE) or "")
+        key_password = str(pick("ssl_key_password", KAFKA_SSL_KEY_PASSWORD) or "")
+        if cafile:
+            config["ssl_cafile"] = cafile
+        if certfile:
+            config["ssl_certfile"] = certfile
+        if keyfile:
+            config["ssl_keyfile"] = keyfile
+        if key_password:
+            config["ssl_password"] = key_password
+        config["ssl_check_hostname"] = _as_bool(
+            pick("ssl_check_hostname", KAFKA_SSL_CHECK_HOSTNAME),
+            default=KAFKA_SSL_CHECK_HOSTNAME,
+        )
+
+    return config
+
+
+def kafka_security_summary(cluster=None):
+    """Human-safe security summary for logs (never includes credentials)."""
+    config = build_kafka_security_config(cluster)
+    summary = {"security_protocol": config.get("security_protocol", "PLAINTEXT")}
+    if "sasl_mechanism" in config:
+        summary["sasl_mechanism"] = config["sasl_mechanism"]
+    if "ssl_cafile" in config:
+        summary["ssl_cafile"] = "configured"
+    if "ssl_certfile" in config:
+        summary["mtls"] = "client-certificate"
+    return summary
+
+
 def get_kafka_clusters():
     """Return validated cluster definitions from KAFKA_CLUSTERS."""
     clusters = []
@@ -192,13 +645,16 @@ def get_kafka_clusters():
             print(f"[CONFIG] Ignoring cluster #{index}: expected a dict with 'name' and 'brokers'")
             continue
 
-        name = str(entry.get("name") or f"cluster-{index}").strip()
+        name = _clean_text(entry.get("name") or f"cluster-{index}")
         brokers = entry.get("brokers") or []
         if not isinstance(brokers, (list, tuple)):
             print(f"[CONFIG] Ignoring cluster '{name}': 'brokers' must be a list")
             continue
 
-        brokers = [str(broker).strip() for broker in brokers if str(broker).strip()]
+        brokers = [
+            _clean_text(broker) for broker in brokers
+            if _clean_text(broker)
+        ]
         if not brokers:
             print(f"[CONFIG] Ignoring cluster '{name}': no brokers configured")
             continue
@@ -215,11 +671,18 @@ def get_kafka_clusters():
             else:
                 consumer_groups = [str(group).strip() for group in consumer_groups if str(group).strip()]
 
+        security = {}
+        for key in KAFKA_CLUSTER_SECURITY_KEYS:
+            value = entry.get(key)
+            if value is not None and value != "":
+                security[key] = value
+
         seen_names.add(name)
         clusters.append({
             "name": name,
             "brokers": brokers,
             "consumer_groups": consumer_groups,
+            "security": security,
         })
 
     return clusters
@@ -243,18 +706,33 @@ def _read_json_state(path):
 
 
 def _write_json_state(path, data):
-    """Write JSON state atomically so a crash cannot leave a partial file."""
-    try:
-        directory = os.path.dirname(os.path.abspath(path))
-        if directory:
-            os.makedirs(directory, exist_ok=True)
+    """Write JSON state atomically so a crash cannot leave a partial file.
 
-        tmp_path = f"{path}.tmp"
-        with open(tmp_path, "w") as f:
+    Uses a unique temp file with owner-only permissions in the target directory
+    (avoids predictable-name/symlink races) and fsyncs before the atomic rename.
+    """
+    tmp_path = None
+    try:
+        directory = os.path.dirname(os.path.abspath(path)) or "."
+        os.makedirs(directory, exist_ok=True)
+
+        fd, tmp_path = tempfile.mkstemp(
+            prefix=".state-", suffix=".tmp", dir=directory
+        )
+        with os.fdopen(fd, "w") as f:
             json.dump(data, f, indent=2)
+            f.flush()
+            os.fsync(f.fileno())
         os.replace(tmp_path, path)
+        tmp_path = None
     except Exception as e:
         print(f"[STATE] Failed to save {path}: {e}")
+    finally:
+        if tmp_path and os.path.exists(tmp_path):
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
 
 
 def _first_cluster_name():
@@ -331,10 +809,20 @@ def save_broker_health_state(cluster_name, cluster_state):
     _write_json_state(BROKER_HEALTH_STATE_FILE, data)
 
 
+def _build_tls_context(verify=True):
+    """Create a TLS context; verification is on by default (production safe)."""
+    context = ssl.create_default_context()
+    if not verify:
+        context.check_hostname = False
+        context.verify_mode = ssl.CERT_NONE
+    return context
+
+
 def _deliver_email(subject, html_body, text_body):
     """Send an email through SMTP with primary port and SSL fallback."""
     # Try primary port first, then fallback (dedupe when both are the same)
     ports_to_try = list(dict.fromkeys([SMTP_PORT_PRIMARY, SMTP_PORT_FALLBACK]))
+    tls_context = _build_tls_context(SMTP_VERIFY_TLS)
 
     for port in ports_to_try:
         try:
@@ -346,33 +834,47 @@ def _deliver_email(subject, html_body, text_body):
             msg.attach(MIMEText(text_body, "plain"))
             msg.attach(MIMEText(html_body, "html"))
 
+            tls_active = False
             if port == 465:
-                context = ssl.create_default_context()
-                server = smtplib.SMTP_SSL(SMTP_SERVER, port, context=context)
+                server = smtplib.SMTP_SSL(
+                    SMTP_SERVER, port, timeout=SMTP_TIMEOUT_SECONDS,
+                    context=tls_context
+                )
+                tls_active = True
             else:
-                server = smtplib.SMTP(SMTP_SERVER, port)
+                server = smtplib.SMTP(
+                    SMTP_SERVER, port, timeout=SMTP_TIMEOUT_SECONDS
+                )
                 server.ehlo()
                 if server.has_extn("STARTTLS"):
-                    try:
-                        server.starttls()
-                        server.ehlo()
-                    except smtplib.SMTPException:
-                        pass
+                    # starttls() verifies the server certificate by default
+                    # when a context is supplied.
+                    server.starttls(context=tls_context)
+                    server.ehlo()
+                    tls_active = True
 
             if SMTP_USERNAME and SMTP_PASSWORD:
+                if not tls_active and not SMTP_ALLOW_INSECURE_AUTH:
+                    server.quit()
+                    raise smtplib.SMTPNotSupportedError(
+                        "Refusing to send SMTP credentials over plaintext; "
+                        "enable STARTTLS or set "
+                        "KAFKA_ALERT_SMTP_ALLOW_INSECURE_AUTH=true"
+                    )
                 server.login(SMTP_USERNAME, SMTP_PASSWORD)
 
             text = msg.as_string()
             server.sendmail(EMAIL_FROM, EMAIL_TO, text)
             server.quit()
 
-            print(f"[EMAIL] Alert sent via port {port}: {subject}")
+            log_info("Email alert sent", port=port, tls=tls_active,
+                     recipients=len(EMAIL_TO), subject=subject)
             return True
 
         except Exception as e:
-            print(f"[EMAIL] Port {port} failed: {e}")
+            log_warning("Email delivery attempt failed", port=port, error=str(e))
             if port == ports_to_try[-1]:
-                print(f"[EMAIL] All ports failed for: {subject}")
+                log_error("All SMTP ports failed - email not delivered", subject=subject)
 
     return False
 
@@ -383,18 +885,20 @@ def _deliver_teams(subject, payload):
         response = requests.post(
             TEAMS_WEBHOOK_URL,
             json=payload,
-            headers={"Content-Type": "application/json"}
+            headers={"Content-Type": "application/json"},
+            timeout=TEAMS_TIMEOUT_SECONDS,
         )
 
         if response.status_code in (200, 202):
-            print(f"[TEAMS] Alert sent: {subject}")
+            log_info("Teams alert sent", status_code=response.status_code, subject=subject)
             return True
 
-        print(f"[TEAMS] Failed to send alert: {response.status_code} - {response.text}")
+        log_error("Teams alert failed", status_code=response.status_code,
+                  response=response.text[:200], subject=subject)
         return False
 
     except Exception as e:
-        print(f"[TEAMS] Exception sending alert: {e}")
+        log_error("Teams alert exception", error=str(e), subject=subject)
         return False
 
 
@@ -403,7 +907,7 @@ def _deliver_teams(subject, payload):
 # =============================================================================
 
 def send_email_alert(subject, alert_groups, resolved_groups, timestamp, total_groups=None,
-                     cluster_name=None, broker_count=None):
+                     cluster_name=None, broker_count=None, next_check=None, next_alert_fire=None):
     """Send email alert via SMTP with a dark, enterprise-grade HTML report."""
     if not EMAIL_ENABLED:
         return
@@ -456,10 +960,11 @@ def send_email_alert(subject, alert_groups, resolved_groups, timestamp, total_gr
 
     # Build HTML table rows for alert groups
     alert_rows = ""
-    for i, g in enumerate(alert_groups):
+    alert_groups_in_card = alert_groups[:MAX_GROUPS_IN_CARD]
+    for i, g in enumerate(alert_groups_in_card):
         lag_value = g['lag']
-        lag_display = f"{lag_value}" if isinstance(lag_value, (int, float)) else str(lag_value)
-        group_display = truncate_group_name(g['group_id'])
+        lag_display = html.escape(f"{lag_value}" if isinstance(lag_value, (int, float)) else str(lag_value))
+        group_display = html.escape(truncate_group_name(str(g['group_id'])))
         row_bg = "#111827" if i % 2 == 0 else "#0f172a"
         alert_rows += f"""
                                 <tr style="background-color: {row_bg};">
@@ -467,17 +972,32 @@ def send_email_alert(subject, alert_groups, resolved_groups, timestamp, total_gr
                                     <td width="40%" style="color: {lag_color(lag_value)}; font-family: {mono}; font-size: 13px; padding: 12px 16px; border-bottom: 1px solid #1f2937; font-weight: 700; width: 40%; text-align: right;">{lag_display}</td>
                                 </tr>"""
 
+    if len(alert_groups) > len(alert_groups_in_card):
+        remaining = len(alert_groups) - len(alert_groups_in_card)
+        alert_rows += f"""
+                                <tr style="background-color: #1e293b;">
+                                    <td colspan="2" style="color: #94a3b8; font-size: 11px; padding: 10px 16px;">... and {remaining} more group(s) - full list in the log file</td>
+                                </tr>"""
+
     # Build HTML table rows for resolved groups
     resolved_rows = ""
-    for i, g in enumerate(resolved_groups):
+    resolved_groups_in_card = resolved_groups[:MAX_GROUPS_IN_CARD]
+    for i, g in enumerate(resolved_groups_in_card):
         lag_value = g['lag']
-        lag_display = f"{lag_value}" if isinstance(lag_value, (int, float)) else str(lag_value)
-        group_display = truncate_group_name(g['group_id'])
+        lag_display = html.escape(f"{lag_value}" if isinstance(lag_value, (int, float)) else str(lag_value))
+        group_display = html.escape(truncate_group_name(str(g['group_id'])))
         row_bg = "#111827" if i % 2 == 0 else "#0f172a"
         resolved_rows += f"""
                                 <tr style="background-color: {row_bg};">
                                     <td width="60%" style="color: #e2e8f0; font-family: {mono}; font-size: 12px; padding: 12px 16px; border-bottom: 1px solid #1f2937; width: 60%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">{group_display}</td>
                                     <td width="40%" style="color: #4ade80; font-family: {mono}; font-size: 13px; padding: 12px 16px; border-bottom: 1px solid #1f2937; font-weight: 700; width: 40%; text-align: right;">{lag_display} <span style="color: #86efac; font-weight: 400;">(cleared)</span></td>
+                                </tr>"""
+
+    if len(resolved_groups) > len(resolved_groups_in_card):
+        remaining = len(resolved_groups) - len(resolved_groups_in_card)
+        resolved_rows += f"""
+                                <tr style="background-color: #1e293b;">
+                                    <td colspan="2" style="color: #94a3b8; font-size: 11px; padding: 10px 16px;">... and {remaining} more group(s) - full list in the log file</td>
                                 </tr>"""
 
     # Summary stat cards
@@ -686,6 +1206,7 @@ def send_email_alert(subject, alert_groups, resolved_groups, timestamp, total_gr
                                     <td style="color: #64748b; font-size: 11px;">Generated by <span style="color: #94a3b8; font-weight: 600;">Kafka Consumer Group Lag Monitor</span></td>
                                     <td align="right" style="color: #64748b; font-size: 11px;">Cluster: {cluster_display_html}</td>
                                 </tr>
+                                {f'<tr><td colspan="2" style="color: #94a3b8; font-size: 11px; padding-top: 8px;">Next check at: {html.escape(next_check)} &nbsp;&middot;&nbsp; Next alert fire at: {html.escape(next_alert_fire)}</td></tr>' if next_check and next_alert_fire else ''}
                             </table>
                         </td>
                     </tr>
@@ -705,6 +1226,8 @@ def send_email_alert(subject, alert_groups, resolved_groups, timestamp, total_gr
         f"Timestamp : {timestamp}",
         f"Cluster   : {cluster_display}",
         f"Threshold : >= {LAG_THRESHOLD} messages",
+        f"Next Check: {next_check}" if next_check else "",
+        f"Next Alert: {next_alert_fire}" if next_alert_fire else "",
         "",
         "SUMMARY",
         "-" * 64,
@@ -718,22 +1241,26 @@ def send_email_alert(subject, alert_groups, resolved_groups, timestamp, total_gr
         text_lines.append("CONSUMER GROUPS WITH LAG")
         text_lines.append("-" * 64)
         text_lines.append(f"{'CONSUMER GROUP':<32}{'LAG':>12}")
-        for g in alert_groups:
+        for g in alert_groups_in_card:
             lag_value = g['lag']
             group_display = truncate_group_name(g['group_id'])
             lag_display = f"{lag_value}" if isinstance(lag_value, (int, float)) else str(lag_value)
             text_lines.append(f"{group_display:<32}{lag_display:>12}")
+        if len(alert_groups) > len(alert_groups_in_card):
+            text_lines.append(f"... and {len(alert_groups) - len(alert_groups_in_card)} more group(s) - full list in the log file")
         text_lines.append("")
 
     if resolved_groups:
         text_lines.append("LAG CLEARED (RESOLVED)")
         text_lines.append("-" * 64)
         text_lines.append(f"{'CONSUMER GROUP':<32}{'LAG':>12}")
-        for g in resolved_groups:
+        for g in resolved_groups_in_card:
             lag_value = g['lag']
             group_display = truncate_group_name(g['group_id'])
             lag_display = f"{lag_value}" if isinstance(lag_value, (int, float)) else str(lag_value)
             text_lines.append(f"{group_display:<32}{lag_display:>12} (cleared)")
+        if len(resolved_groups) > len(resolved_groups_in_card):
+            text_lines.append(f"... and {len(resolved_groups) - len(resolved_groups_in_card)} more group(s) - full list in the log file")
         text_lines.append("")
 
     text_lines.extend([
@@ -755,7 +1282,7 @@ def send_email_alert(subject, alert_groups, resolved_groups, timestamp, total_gr
 # =============================================================================
 
 def send_teams_alert(subject, alert_groups, resolved_groups, timestamp, total_groups=None,
-                     cluster_name=None, broker_count=None):
+                     cluster_name=None, broker_count=None, next_check=None, next_alert_fire=None):
     """Send Microsoft Teams alert via webhook with an enterprise Adaptive Card."""
     if not TEAMS_ENABLED:
         return
@@ -896,6 +1423,10 @@ def send_teams_alert(subject, alert_groups, resolved_groups, timestamp, total_gr
             ]
         }
 
+        # Cap rows to keep the Adaptive Card payload well under the webhook limit
+        alert_groups_in_card = alert_groups[:MAX_GROUPS_IN_CARD]
+        resolved_groups_in_card = resolved_groups[:MAX_GROUPS_IN_CARD]
+
         # Alert groups section (table-style rows, 60/40 split)
         alert_items = [
             {
@@ -926,7 +1457,7 @@ def send_teams_alert(subject, alert_groups, resolved_groups, timestamp, total_gr
                 ]
             })
 
-            for i, g in enumerate(alert_groups):
+            for i, g in enumerate(alert_groups_in_card):
                 lag_value = g['lag']
                 lag_display = f"{lag_value}" if isinstance(lag_value, (int, float)) else str(lag_value)
                 alert_items.append({
@@ -945,6 +1476,16 @@ def send_teams_alert(subject, alert_groups, resolved_groups, timestamp, total_gr
                             "items": [{"type": "TextBlock", "text": lag_display, "fontType": "Monospace", "size": "Small", "weight": "Bolder", "color": row_color(lag_value), "horizontalAlignment": "Right", "spacing": "None", "wrap": True}]
                         }
                     ]
+                })
+
+            if len(alert_groups) > len(alert_groups_in_card):
+                alert_items.append({
+                    "type": "TextBlock",
+                    "text": f"... and {len(alert_groups) - len(alert_groups_in_card)} more group(s) - full list in the log file",
+                    "size": "Small",
+                    "isSubtle": True,
+                    "spacing": "Small",
+                    "wrap": True
                 })
         else:
             alert_items.append({
@@ -991,7 +1532,7 @@ def send_teams_alert(subject, alert_groups, resolved_groups, timestamp, total_gr
                 }
             ]
 
-            for i, g in enumerate(resolved_groups):
+            for i, g in enumerate(resolved_groups_in_card):
                 lag_value = g['lag']
                 lag_display = f"{lag_value}" if isinstance(lag_value, (int, float)) else str(lag_value)
                 resolved_items.append({
@@ -1010,6 +1551,16 @@ def send_teams_alert(subject, alert_groups, resolved_groups, timestamp, total_gr
                             "items": [{"type": "TextBlock", "text": f"{lag_display} (cleared)", "fontType": "Monospace", "size": "Small", "weight": "Bolder", "color": "good", "horizontalAlignment": "Right", "spacing": "None", "wrap": True}]
                         }
                     ]
+                })
+
+            if len(resolved_groups) > len(resolved_groups_in_card):
+                resolved_items.append({
+                    "type": "TextBlock",
+                    "text": f"... and {len(resolved_groups) - len(resolved_groups_in_card)} more group(s) - full list in the log file",
+                    "size": "Small",
+                    "isSubtle": True,
+                    "spacing": "Small",
+                    "wrap": True
                 })
 
             body.append({"type": "Container", "spacing": "Medium", "items": resolved_items})
@@ -1039,27 +1590,37 @@ def send_teams_alert(subject, alert_groups, resolved_groups, timestamp, total_gr
         })
 
         # Footer
+        footer_items = [
+            {
+                "type": "ColumnSet",
+                "columns": [
+                    {
+                        "type": "Column",
+                        "width": "stretch",
+                        "items": [{"type": "TextBlock", "text": "Kafka Consumer Group Lag Monitor", "size": "Small", "weight": "Bolder", "isSubtle": True, "spacing": "None", "wrap": True}]
+                    },
+                    {
+                        "type": "Column",
+                        "width": "auto",
+                        "items": [{"type": "TextBlock", "text": f"Cluster: {cluster_display}  ·  Threshold ≥ {LAG_THRESHOLD}", "size": "Small", "isSubtle": True, "horizontalAlignment": "Right", "spacing": "None", "wrap": True}]
+                    }
+                ]
+            }
+        ]
+        if next_check and next_alert_fire:
+            footer_items.append({
+                "type": "TextBlock",
+                "text": f"Next check: {next_check}  ·  Next alert: {next_alert_fire}",
+                "size": "Small",
+                "isSubtle": True,
+                "spacing": "Small",
+                "wrap": True
+            })
         body.append({
             "type": "Container",
             "spacing": "Medium",
             "separator": True,
-            "items": [
-                {
-                    "type": "ColumnSet",
-                    "columns": [
-                        {
-                            "type": "Column",
-                            "width": "stretch",
-                            "items": [{"type": "TextBlock", "text": "Kafka Consumer Group Lag Monitor", "size": "Small", "weight": "Bolder", "isSubtle": True, "spacing": "None", "wrap": True}]
-                        },
-                        {
-                            "type": "Column",
-                            "width": "auto",
-                            "items": [{"type": "TextBlock", "text": f"Cluster: {cluster_display}  ·  Threshold ≥ {LAG_THRESHOLD}", "size": "Small", "isSubtle": True, "horizontalAlignment": "Right", "spacing": "None", "wrap": True}]
-                        }
-                    ]
-                }
-            ]
+            "items": footer_items
         })
 
         payload = {
@@ -1075,12 +1636,14 @@ def send_teams_alert(subject, alert_groups, resolved_groups, timestamp, total_gr
         _deliver_teams(subject, payload)
 
     except Exception as e:
-        print(f"[TEAMS] Exception building alert: {e}")
+        log_error("Exception building Teams lag alert", cluster=cluster_name, error=str(e))
 
 
 def send_report(alert_groups, resolved_groups, total_groups=None, cluster_name=None, broker_count=None):
     """Send one cluster's report through email and Teams."""
-    timestamp = time.strftime('%Y-%m-%d %H:%M:%S')
+    timestamp = format_ts_12h()
+    next_check = format_next_check_12h(CHECK_INTERVAL)
+    next_alert_fire = format_next_alert_fire(CHECK_INTERVAL)
     cluster_tag = f" [{cluster_name}]" if cluster_name else ""
 
     if alert_groups:
@@ -1092,11 +1655,11 @@ def send_report(alert_groups, resolved_groups, total_groups=None, cluster_name=N
 
     send_email_alert(
         subject, alert_groups, resolved_groups, timestamp, total_groups,
-        cluster_name=cluster_name, broker_count=broker_count
+        cluster_name=cluster_name, broker_count=broker_count, next_check=next_check, next_alert_fire=next_alert_fire
     )
     send_teams_alert(
         subject, alert_groups, resolved_groups, timestamp, total_groups,
-        cluster_name=cluster_name, broker_count=broker_count
+        cluster_name=cluster_name, broker_count=broker_count, next_check=next_check, next_alert_fire=next_alert_fire
     )
 
 
@@ -1131,7 +1694,7 @@ def sanitize_broker_error(reason):
     return re.sub(r"\b(?:\d{1,3}\.){3}\d{1,3}(?::\d+)?\b", "broker", str(reason))
 
 
-def _check_single_broker(broker, timeout_seconds):
+def _check_single_broker(broker, timeout_seconds, security_config=None):
     """Check connectivity to one Kafka broker using the admin protocol."""
     started = time.time()
     client = None
@@ -1144,7 +1707,12 @@ def _check_single_broker(broker, timeout_seconds):
             "request_timeout_ms": timeout_ms,
             "reconnect_backoff_ms": 500,
             "retry_backoff_ms": 200,
+            "connections_max_idle_ms": 10000,
         }
+
+        # Merge global/per-cluster TLS + SASL settings (PLAINTEXT by default)
+        if security_config:
+            configs.update(security_config)
 
         # Add newer kafka-python options only when the installed version supports them
         supported_configs = getattr(KafkaAdminClient, "DEFAULT_CONFIG", {})
@@ -1182,15 +1750,20 @@ def _check_single_broker(broker, timeout_seconds):
                 pass
 
 
-def check_broker_health(cluster_name, brokers):
+def check_broker_health(cluster_name, brokers, security_config=None):
     """Check every broker in one cluster and return an aggregate health snapshot."""
     started = time.time()
     results = []
 
+    log_info("Starting broker health check", cluster=cluster_name, brokers=len(brokers))
+
     try:
         with ThreadPoolExecutor(max_workers=max(1, len(brokers))) as executor:
             futures = {
-                executor.submit(_check_single_broker, broker, BROKER_CHECK_TIMEOUT_SECONDS): broker
+                executor.submit(
+                    _check_single_broker, broker, BROKER_CHECK_TIMEOUT_SECONDS,
+                    security_config
+                ): broker
                 for broker in brokers
             }
 
@@ -1208,7 +1781,7 @@ def check_broker_health(cluster_name, brokers):
                     })
 
     except Exception as e:
-        print(f"[HEALTH][{cluster_name}] Broker check timed out: {e}")
+        log_error("Broker check timed out", cluster=cluster_name, error=str(e))
 
     # Preserve configured broker order and fill in any checks that never completed
     by_broker = {result["broker"]: result for result in results}
@@ -1233,19 +1806,24 @@ def check_broker_health(cluster_name, brokers):
     else:
         status = "degraded"
 
+    duration_ms = int((time.time() - started) * 1000)
+
+    # Log aggregate health; per-broker details are logged by handle_broker_health()
+    log_broker_health(cluster_name, status, healthy_count, total_count, duration_ms)
+
     return {
         "cluster_name": cluster_name,
-        "timestamp": time.strftime('%Y-%m-%d %H:%M:%S'),
+        "timestamp": format_ts_12h(),
         "status": status,
         "brokers": ordered_results,
         "total_count": total_count,
         "healthy_count": healthy_count,
         "unhealthy_count": unhealthy_count,
-        "duration_ms": int((time.time() - started) * 1000),
+        "duration_ms": duration_ms,
     }
 
 
-def send_broker_health_email(subject, health, event_type, timestamp):
+def send_broker_health_email(subject, health, event_type, timestamp, next_check=None, next_alert_fire=None):
     """Send a dark, enterprise-grade broker health email."""
     if not EMAIL_ENABLED:
         return
@@ -1509,6 +2087,7 @@ def send_broker_health_email(subject, health, event_type, timestamp):
                                     <td style="color: #64748b; font-size: 11px;">Generated by <span style="color: #94a3b8; font-weight: 600;">Kafka Consumer Group Lag Monitor</span></td>
                                     <td align="right" style="color: #64748b; font-size: 11px;">Cluster: {cluster_display_html}</td>
                                 </tr>
+                                {f'<tr><td colspan="2" style="color: #94a3b8; font-size: 11px; padding-top: 8px;">Next check at: {html.escape(next_check)} &nbsp;&middot;&nbsp; Next alert fire at: {html.escape(next_alert_fire)}</td></tr>' if next_check and next_alert_fire else ''}
                             </table>
                         </td>
                     </tr>
@@ -1527,6 +2106,8 @@ def send_broker_health_email(subject, health, event_type, timestamp):
         f"Timestamp : {timestamp}",
         f"Cluster   : {cluster_display}",
         f"Status    : {status.upper()} ({health['healthy_count']}/{health['total_count']} brokers reachable)",
+        f"Next Check: {next_check}" if next_check else "",
+        f"Next Alert: {next_alert_fire}" if next_alert_fire else "",
         "",
         "SUMMARY",
         "-" * 64,
@@ -1553,7 +2134,7 @@ def send_broker_health_email(subject, health, event_type, timestamp):
     _deliver_email(subject, html_body, "\n".join(text_lines))
 
 
-def send_broker_health_teams(subject, health, event_type, timestamp):
+def send_broker_health_teams(subject, health, event_type, timestamp, next_check=None, next_alert_fire=None):
     """Send an enterprise Adaptive Card for broker health."""
     if not TEAMS_ENABLED:
         return
@@ -1798,11 +2379,7 @@ def send_broker_health_teams(subject, health, event_type, timestamp):
         #     ]
         # }
 
-        footer = {
-            "type": "Container",
-            "spacing": "Medium",
-            "separator": True,
-            "items": [
+        footer_items = [
                 {
                     "type": "ColumnSet",
                     "columns": [
@@ -1818,7 +2395,21 @@ def send_broker_health_teams(subject, health, event_type, timestamp):
                         }
                     ]
                 }
-            ]
+        ]
+        if next_check and next_alert_fire:
+            footer_items.append({
+                "type": "TextBlock",
+                "text": f"Next check: {next_check}  ·  Next alert: {next_alert_fire}",
+                "size": "Small",
+                "isSubtle": True,
+                "spacing": "Small",
+                "wrap": True
+            })
+        footer = {
+            "type": "Container",
+            "spacing": "Medium",
+            "separator": True,
+            "items": footer_items
         }
 
         payload = {
@@ -1834,7 +2425,8 @@ def send_broker_health_teams(subject, health, event_type, timestamp):
         _deliver_teams(subject, payload)
 
     except Exception as e:
-        print(f"[TEAMS] Exception building broker health alert: {e}")
+        log_error("Exception building Teams broker health alert",
+                  cluster=health.get("cluster_name", "unknown"), error=str(e))
 
 
 def handle_broker_health(health):
@@ -1842,14 +2434,19 @@ def handle_broker_health(health):
     cluster_name = health.get("cluster_name", "unknown")
     status = health["status"]
     now = time.time()
-    timestamp = time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(now))
+    timestamp = format_ts_12h(now)
 
-    print(f"[HEALTH][{cluster_name}] Cluster status: {status.upper()} ({health['healthy_count']}/{health['total_count']} brokers reachable)")
+    log_info("Cluster status summary",
+             cluster=cluster_name,
+             status=status.upper(),
+             reachable=f"{health['healthy_count']}/{health['total_count']}")
     for b in health["brokers"]:
         if b["healthy"]:
-            print(f"   - {b['broker']}: UP ({b['latency_ms']} ms)")
+            log_info("Broker reachable", cluster=cluster_name,
+                     broker=b["broker"], latency_ms=b["latency_ms"])
         else:
-            print(f"   - {b['broker']}: DOWN ({b['error']})")
+            log_warning("Broker unreachable", cluster=cluster_name,
+                        broker=b["broker"], error=b["error"])
 
     previous = load_broker_health_state(cluster_name)
     previous_status = previous.get("status")
@@ -1879,12 +2476,17 @@ def handle_broker_health(health):
         else:
             subject = f"Kafka Broker Alert [{cluster_name}]: {health['unhealthy_count']} of {health['total_count']} brokers unreachable"
 
-        print(f"[HEALTH][{cluster_name}] Sending {event_type} alert: {subject}")
-        send_broker_health_email(subject, health, event_type, timestamp)
-        send_broker_health_teams(subject, health, event_type, timestamp)
+        next_check = format_next_check_12h(BROKER_CHECK_INTERVAL)
+        next_alert_fire = format_next_alert_fire(BROKER_CHECK_INTERVAL)
+
+        log_warning("Broker health alert dispatched", cluster=cluster_name,
+                    type=event_type, subject=subject)
+        send_broker_health_email(subject, health, event_type, timestamp, next_check=next_check, next_alert_fire=next_alert_fire)
+        send_broker_health_teams(subject, health, event_type, timestamp, next_check=next_check, next_alert_fire=next_alert_fire)
         last_alert_at = now
     elif status != "healthy":
-        print(f"[HEALTH][{cluster_name}] No alert sent - waiting for state change or re-alert interval")
+        log_info("No broker health alert sent - waiting for state change or re-alert interval",
+                 cluster=cluster_name)
 
     save_broker_health_state(cluster_name, {
         "status": status,
@@ -1899,22 +2501,28 @@ def handle_broker_health(health):
 # KAFKA CONSUMER GROUP LAG MONITORING
 # =============================================================================
 
-def get_consumer_group_lag(brokers, cluster_name=None, consumer_groups=None):
+def get_consumer_group_lag(brokers, cluster_name=None, consumer_groups=None,
+                           security_config=None):
     """Get consumer group lag for one cluster.
 
     Calculates actual lag: end_offset - committed_offset per partition.
     Returns dict mapping group_id -> total_lag.
     """
     lag_data = {}
-    cluster_label = f"[{cluster_name}] " if cluster_name else ""
     groups_to_monitor = consumer_groups if consumer_groups is not None else CONSUMER_GROUPS_TO_MONITOR
+    admin_client = None
 
     try:
-        # Create admin client
-        admin_client = KafkaAdminClient(
-            bootstrap_servers=brokers,
-            client_id="kafka-lag-monitor"
-        )
+        # Create admin client with TLS/SASL settings (PLAINTEXT default)
+        client_config = {
+            "bootstrap_servers": brokers,
+            "client_id": "kafka-lag-monitor",
+            "request_timeout_ms": KAFKA_REQUEST_TIMEOUT_MS,
+            "connections_max_idle_ms": 10000,
+        }
+        if security_config:
+            client_config.update(security_config)
+        admin_client = KafkaAdminClient(**client_config)
 
         # List all consumer groups
         groups = admin_client.list_groups()
@@ -1924,14 +2532,14 @@ def get_consumer_group_lag(brokers, cluster_name=None, consumer_groups=None):
             groups = [g for g in groups if g.get('group_id') in groups_to_monitor]
 
         if not groups:
-            print(f"[KAFKA] {cluster_label}No consumer groups found on cluster")
-            admin_client.close()
+            log_warning("No consumer groups found on cluster", cluster=cluster_name)
             return lag_data
 
         # Process each group
         for group in groups:
             group_name = group.get('group_id', 'unknown')
             total_lag = 0
+            group_topics = set()
 
             try:
                 # Get committed offsets for this group
@@ -1947,6 +2555,7 @@ def get_consumer_group_lag(brokers, cluster_name=None, consumer_groups=None):
 
                 # group_offsets is a dict mapping TopicPartition -> OffsetAndMetadata
                 topic_partitions = list(group_offsets.keys())
+                group_topics = {tp.topic for tp in topic_partitions}
 
                 # Get end offsets for all partitions at once
                 # list_partition_offsets expects dict mapping TopicPartition -> timestamp (-1 for latest)
@@ -1965,50 +2574,84 @@ def get_consumer_group_lag(brokers, cluster_name=None, consumer_groups=None):
                         total_lag += partition_lag
 
             except Exception as e:
-                print(f"[KAFKA] {cluster_label}Error getting offsets for group {group_name}: {e}")
+                log_error("Error getting offsets for consumer group",
+                          cluster=cluster_name, group=group_name, error=str(e))
                 continue
 
             lag_data[group_name] = total_lag
 
-        admin_client.close()
+            # Log consumer group lag with the topics it consumes
+            log_consumer_group_lag(
+                cluster_name, group_name, total_lag, LAG_THRESHOLD,
+                alerting=(total_lag >= LAG_THRESHOLD), topics=group_topics
+            )
+
+        log_info("Consumer group lag check completed", cluster=cluster_name, groups_checked=len(lag_data))
 
     except Exception as e:
-        print(f"[KAFKA] {cluster_label}Error getting consumer group lag: {e}")
+        log_error("Error getting consumer group lag", cluster=cluster_name, error=str(e))
+
+    finally:
+        if admin_client is not None:
+            try:
+                admin_client.close()
+            except Exception:
+                pass
 
     return lag_data
 
 
-def check_cluster_and_alert(cluster):
-    """Check one cluster's broker health and lag, sending cluster-specific alerts."""
+def check_cluster_broker_health(cluster):
+    """Check one cluster's broker health and send any health alert."""
+    cluster_name = cluster["name"]
+    brokers = cluster["brokers"]
+    security_config = build_kafka_security_config(cluster)
+
+    log_health_check_start(cluster_name, len(brokers), BROKER_CHECK_INTERVAL)
+
+    health = check_broker_health(
+        cluster_name, brokers, security_config=security_config
+    )
+    # Record status before sending alerts so the lag loop gates correctly even
+    # if a notification channel fails.
+    _record_broker_health_status(cluster_name, health["status"])
+    handle_broker_health(health)
+    return health
+
+
+def check_cluster_lag(cluster):
+    """Check one cluster's consumer-group lag and send lag alerts."""
     cluster_name = cluster["name"]
     brokers = cluster["brokers"]
     consumer_groups = cluster.get("consumer_groups")
+    security_config = build_kafka_security_config(cluster)
 
-    print(f"\n{'-'*60}")
-    print(f"Cluster: {cluster_name} ({len(brokers)} brokers)")
-    print(f"{'-'*60}")
-
-    # Check broker/cluster health first
+    # The faster health loop owns the shared status. If the cluster is known
+    # to be down, skip the lag scan instead of waiting for admin timeouts.
     if BROKER_HEALTH_ENABLED:
-        health = check_broker_health(cluster_name, brokers)
-        handle_broker_health(health)
-
-        if health["status"] == "down":
-            print(f"[KAFKA][{cluster_name}] Cluster is unreachable - skipping consumer group lag check")
+        broker_status = _get_broker_health_status(cluster_name)
+        if broker_status == "down":
+            log_warning(
+                "Cluster unreachable - skipping consumer group lag check",
+                cluster=cluster_name, broker_status=broker_status
+            )
             return
+
+    log_cluster_check_start(cluster_name, len(brokers), CHECK_INTERVAL)
 
     # Get current consumer group lag data
     current_lag = get_consumer_group_lag(
         brokers,
         cluster_name=cluster_name,
-        consumer_groups=consumer_groups
+        consumer_groups=consumer_groups,
+        security_config=security_config
     )
 
     if not current_lag:
-        print(f"[OK][{cluster_name}] No consumer groups found or no lag detected")
+        log_warning("No consumer groups found or no lag data returned", cluster=cluster_name)
         return
 
-    print(f"[INFO][{cluster_name}] Found {len(current_lag)} consumer group(s) checked")
+    log_info("Consumer group scan finished", cluster=cluster_name, groups_checked=len(current_lag))
 
     # Load previous state for this cluster only
     previous_state = load_previous_state(cluster_name)
@@ -2035,16 +2678,16 @@ def check_cluster_and_alert(cluster):
             })
 
     if alert_groups:
-        print(f"[ALERT][{cluster_name}] {len(alert_groups)} group(s) exceed lag threshold of {LAG_THRESHOLD}")
+        log_warning(f"{len(alert_groups)} group(s) exceed lag threshold of {LAG_THRESHOLD}", cluster=cluster_name)
         for g in alert_groups:
-            print(f"   - {g['group_id']}: lag {g['lag']} messages")
+            log_warning("Group lag alert", cluster=cluster_name, group=g['group_id'], lag=g['lag'])
     else:
-        print(f"[OK][{cluster_name}] All consumer group lags are below threshold ({LAG_THRESHOLD})")
+        log_info("All consumer group lags are below threshold", cluster=cluster_name, threshold=LAG_THRESHOLD)
 
     if resolved_groups:
-        print(f"[RESOLVED][{cluster_name}] {len(resolved_groups)} group(s) lag cleared")
+        log_info(f"{len(resolved_groups)} group(s) lag cleared", cluster=cluster_name)
         for g in resolved_groups:
-            print(f"   - {g['group_id']}: lag cleared (was {g['lag']} messages)")
+            log_lag_resolved(cluster_name, g['group_id'], g['lag'])
 
     # Send this cluster's report as its own email + Teams cards
     if alert_groups or resolved_groups:
@@ -2055,30 +2698,97 @@ def check_cluster_and_alert(cluster):
             cluster_name=cluster_name,
             broker_count=len(brokers)
         )
+
+        # Log alerts sent
+        if alert_groups:
+            if EMAIL_ENABLED:
+                log_alert_sent(cluster_name, "LAG_ALERT", len(alert_groups), "EMAIL")
+            if TEAMS_ENABLED:
+                log_alert_sent(cluster_name, "LAG_ALERT", len(alert_groups), "TEAMS")
+        if resolved_groups:
+            if EMAIL_ENABLED:
+                log_alert_sent(cluster_name, "LAG_RESOLVED", len(resolved_groups), "EMAIL")
+            if TEAMS_ENABLED:
+                log_alert_sent(cluster_name, "LAG_RESOLVED", len(resolved_groups), "TEAMS")
     else:
-        print(f"[OK][{cluster_name}] No action required - all groups normal or no state change")
+        log_info("No action required - all groups normal or no state change", cluster=cluster_name)
 
     # Save current state for this cluster only
     save_state(cluster_name, current_lag)
 
 
-def check_lag_and_alert():
-    """Check every configured Kafka cluster; each cluster alerts independently."""
-    clusters = get_kafka_clusters()
+def check_cluster_and_alert(cluster):
+    """Single-shot check of broker health then lag for one cluster.
 
-    print(f"\n{'='*60}")
-    print(f"Checking {len(clusters)} Kafka cluster(s) at {time.strftime('%Y-%m-%d %H:%M:%S')}")
-    print(f"{'='*60}")
+    The running monitor uses the split health/lag loops below; this helper is
+    kept for manual runs and backward compatibility.
+    """
+    if BROKER_HEALTH_ENABLED:
+        health = check_cluster_broker_health(cluster)
+        if health["status"] == "down":
+            return
+    check_cluster_lag(cluster)
+
+
+def check_lag_and_alert():
+    """Run one lag check cycle across every configured cluster."""
+    clusters = get_kafka_clusters()
+    now_ts = time.time()
+
+    log_info("=" * 60)
+    log_info(f"Checking {len(clusters)} Kafka cluster(s) at {format_ts_12h(now_ts)}")
+    log_info(f"Next check at: {format_next_check_12h(CHECK_INTERVAL)}")
+    log_info("=" * 60)
 
     if not clusters:
-        print("[ERROR] No Kafka clusters configured. Add entries to KAFKA_CLUSTERS.")
+        log_error("No Kafka clusters configured. Add entries to KAFKA_CLUSTERS.")
         return
 
     for cluster in clusters:
         try:
-            check_cluster_and_alert(cluster)
+            check_cluster_lag(cluster)
         except Exception as e:
-            print(f"[ERROR][{cluster['name']}] Unhandled error during check: {e}")
+            log_error("Unhandled error during lag check",
+                      cluster=cluster['name'], error=str(e))
+
+
+def check_broker_health_for_all_clusters():
+    """Run one broker health cycle across every configured cluster."""
+    clusters = get_kafka_clusters()
+    if not clusters:
+        log_error("No Kafka clusters configured. Add entries to KAFKA_CLUSTERS.")
+        return
+
+    for cluster in clusters:
+        try:
+            check_cluster_broker_health(cluster)
+        except Exception as e:
+            log_error("Unhandled error during broker health check",
+                      cluster=cluster['name'], error=str(e))
+
+
+def _broker_health_loop(stop_event):
+    """Run broker health checks on their own faster interval until stopped."""
+    log_info("Broker health loop started", interval_seconds=BROKER_CHECK_INTERVAL)
+    while not stop_event.wait(BROKER_CHECK_INTERVAL):
+        try:
+            check_broker_health_for_all_clusters()
+        except Exception as e:
+            log_error("Unhandled error during broker health cycle", error=str(e))
+    log_info("Broker health loop stopped")
+
+
+def _lag_check_loop(stop_event):
+    """Run consumer-group lag checks on the main interval until stopped."""
+    log_info("Lag check loop started", interval_seconds=CHECK_INTERVAL)
+    while not stop_event.is_set():
+        try:
+            check_lag_and_alert()
+        except Exception as e:
+            log_error("Unhandled error during lag check cycle", error=str(e))
+        if stop_event.wait(CHECK_INTERVAL):
+            break
+    log_info("Lag check loop stopped")
 
 
 # =============================================================================
@@ -2089,30 +2799,62 @@ def main():
     """Main monitoring loop."""
     clusters = get_kafka_clusters()
     if not clusters:
-        print("[ERROR] No valid Kafka clusters configured. Check KAFKA_CLUSTERS.")
+        log_error("No valid Kafka clusters configured. Check KAFKA_CLUSTERS.")
         raise SystemExit(1)
 
-    print("Kafka Multi-Cluster Lag & Broker Health Monitor Starting...")
-    print(f"Kafka Clusters: {len(clusters)}")
+    log_info("Kafka Multi-Cluster Lag & Broker Health Monitor Starting...")
+    log_info("Configuration summary",
+             clusters=len(clusters),
+             lag_threshold=LAG_THRESHOLD,
+             check_interval=CHECK_INTERVAL,
+             broker_check_interval=BROKER_CHECK_INTERVAL,
+             timezone=f"{TIMEZONE_NAME} ({TIMEZONE_ABBR})",
+             broker_health_enabled=BROKER_HEALTH_ENABLED,
+             broker_check_timeout=BROKER_CHECK_TIMEOUT_SECONDS,
+             email_enabled=EMAIL_ENABLED,
+             teams_enabled=TEAMS_ENABLED,
+             state_file=STATE_FILE,
+             broker_health_state_file=BROKER_HEALTH_STATE_FILE,
+             log_file=LOG_FILE)
+
     for cluster in clusters:
-        print(f"  - {cluster['name']}: {len(cluster['brokers'])} brokers")
+        security = kafka_security_summary(cluster)
+        log_info("Configured cluster", name=cluster['name'],
+                 brokers=len(cluster['brokers']), **security)
         if len(cluster["brokers"]) < 3:
-            print(f"    [WARN] Cluster '{cluster['name']}' has fewer than 3 brokers configured")
-    print(f"Alert Threshold: >= {LAG_THRESHOLD} messages")
-    print(f"Check Interval: {CHECK_INTERVAL} seconds")
-    print(f"Broker Health Checks: {'Enabled' if BROKER_HEALTH_ENABLED else 'Disabled'} (timeout {BROKER_CHECK_TIMEOUT_SECONDS}s)")
-    print(f"Email Alerts: {'Enabled' if EMAIL_ENABLED else 'Disabled'}")
-    print(f"Teams Alerts: {'Enabled' if TEAMS_ENABLED else 'Disabled'}")
-    print(f"State File: {STATE_FILE}")
-    print(f"Broker Health State File: {BROKER_HEALTH_STATE_FILE}")
-    print()
+            log_warning("Cluster has fewer than 3 brokers configured", cluster=cluster['name'])
+
+    # Configuration sanity warnings (never print the secret itself)
+    if TEAMS_ENABLED and "REPLACE_WITH" in TEAMS_WEBHOOK_URL:
+        log_warning("Teams webhook URL is still a placeholder")
+    elif TEAMS_ENABLED and not TEAMS_WEBHOOK_URL.lower().startswith("https://"):
+        log_warning("Teams webhook URL is not HTTPS; the webhook token may be exposed")
+    if EMAIL_ENABLED and "REPLACE_WITH" in str(SMTP_PASSWORD):
+        log_warning("SMTP password is still the placeholder value")
+
+    stop_event = threading.Event()
+    health_thread = None
 
     try:
-        while True:
-            check_lag_and_alert()
-            time.sleep(CHECK_INTERVAL)
+        # Run one health pass synchronously so the first lag cycle has a fresh
+        # status, then keep checking health on the faster independent interval.
+        if BROKER_HEALTH_ENABLED:
+            check_broker_health_for_all_clusters()
+            health_thread = threading.Thread(
+                target=_broker_health_loop,
+                args=(stop_event,),
+                name="broker-health-loop",
+                daemon=True,
+            )
+            health_thread.start()
+
+        _lag_check_loop(stop_event)
     except KeyboardInterrupt:
-        print("\nMonitor stopped by user")
+        log_info("Monitor stopped by user")
+    finally:
+        stop_event.set()
+        if health_thread is not None:
+            health_thread.join(timeout=5)
 
 
 if __name__ == "__main__":
@@ -2123,19 +2865,25 @@ if __name__ == "__main__":
     clusters = get_kafka_clusters()
     print(f"Clusters: {len(clusters)}")
     for cluster in clusters:
-        print(f"  - {cluster['name']}: {len(cluster['brokers'])} brokers")
+        security = kafka_security_summary(cluster)
+        print(f"  - {cluster['name']}: {len(cluster['brokers'])} brokers"
+              f" | {security.get('security_protocol', 'PLAINTEXT')}"
+              + (f" ({security['sasl_mechanism']})" if "sasl_mechanism" in security else ""))
+    print(f"Timezone: {TIMEZONE_NAME} ({TIMEZONE_ABBR})")
     print(f"Lag Threshold: {LAG_THRESHOLD} messages")
-    print(f"Check Interval: {CHECK_INTERVAL} seconds")
+    print(f"Lag Check Interval: {CHECK_INTERVAL} seconds")
+    print(f"Broker Check Interval: {BROKER_CHECK_INTERVAL} seconds")
     print(f"Consumer Groups: {'All' if CONSUMER_GROUPS_TO_MONITOR is None else ', '.join(CONSUMER_GROUPS_TO_MONITOR)}")
     print(f"Broker Health Checks: {'Enabled' if BROKER_HEALTH_ENABLED else 'Disabled'} (timeout {BROKER_CHECK_TIMEOUT_SECONDS}s)")
     print(f"Email: {'Enabled' if EMAIL_ENABLED else 'Disabled'}")
     print(f"Teams: {'Enabled' if TEAMS_ENABLED else 'Disabled'}")
     print(f"State File: {STATE_FILE}")
     print(f"Broker Health State File: {BROKER_HEALTH_STATE_FILE}")
+    print(f"Log File: {LOG_FILE} (Level: {LOG_LEVEL})")
     print("=" * 60 + "\n")
 
     # Validate basic setup before starting
     if not EMAIL_ENABLED and not TEAMS_ENABLED:
-        print("[WARN] No alert channels enabled! Set EMAIL_ENABLED or TEAMS_ENABLED to True.")
+        log_warning("No alert channels enabled! Set EMAIL_ENABLED or TEAMS_ENABLED to True.")
 
     main()

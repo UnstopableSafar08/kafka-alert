@@ -28,15 +28,28 @@
 #   sudo systemctl enable --now kafka-alert
 #
 # Optional /etc/sysconfig/kafka-alert (keeps secrets/config out of the script):
+#   KAFKA_ALERT_TIMEZONE="Asia/Kathmandu"
+#   KAFKA_ALERT_BROKER_CHECK_INTERVAL="60"
 #   KAFKA_ALERT_SMTP_SERVER="mail.internal.example.com"
 #   KAFKA_ALERT_SMTP_PORT_PRIMARY="25"
 #   KAFKA_ALERT_SMTP_PORT_FALLBACK="25"
 #   KAFKA_ALERT_SMTP_USERNAME=""
 #   KAFKA_ALERT_SMTP_PASSWORD=""
+#   KAFKA_ALERT_SMTP_VERIFY_TLS="true"
+#   KAFKA_ALERT_SMTP_ALLOW_INSECURE_AUTH="false"
+#   KAFKA_ALERT_SMTP_TIMEOUT="30"
 #   KAFKA_ALERT_EMAIL_FROM="kafka-alerts@example.com"
 #   KAFKA_ALERT_EMAIL_TO="ops@example.com"
 #   KAFKA_ALERT_TEAMS_ENABLED="false"
 #   KAFKA_ALERT_TEAMS_WEBHOOK_URL="https://..."
+#   KAFKA_ALERT_TEAMS_TIMEOUT="15"
+#
+# Kafka TLS/SASL examples (default is PLAINTEXT with no auth):
+#   KAFKA_ALERT_SECURITY_PROTOCOL="SASL_SSL"
+#   KAFKA_ALERT_SASL_MECHANISM="SCRAM-SHA-512"
+#   KAFKA_ALERT_SASL_USERNAME="kafka-alert"
+#   KAFKA_ALERT_SASL_PASSWORD="..."
+#   KAFKA_ALERT_SSL_CAFILE="/etc/kafka/ca.pem"
 #
 # SELinux (EL9 enforcing): relabel the application directory after copying:
 #   sudo restorecon -Rv /opt/kafka-alert /etc/systemd/system/kafka-alert.service
