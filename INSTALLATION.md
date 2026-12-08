@@ -113,20 +113,25 @@ Configuration precedence, highest first:
 
 1. `KAFKA_CLUSTER_N_*` numbered variables
 2. `KAFKA_CLUSTERS_JSON`
-3. The `KAFKA_CLUSTERS` list inside `kafka_lag_monitor.py` (fallback)
+3. The `KAFKA_CLUSTERS` list inside `kafka_lag_monitor.py` (advanced fallback;
+   empty by default)
+
+Broker addresses are no longer hardcoded in the Python file. Define at least
+one cluster in `.env` or `/etc/sysconfig/kafka-alert`; otherwise startup exits
+with `No Kafka clusters configured`.
 
 ### Option A: numbered variables (recommended)
 
 ```bash
 KAFKA_CLUSTER_1_NAME=prod-primary
-KAFKA_CLUSTER_1_BROKERS=10.13.134.161:9092,10.13.134.162:9092,10.13.134.163:9092
+KAFKA_CLUSTER_1_BROKERS=broker1:9092,broker2:9092,broker3:9092
 # Optional: monitor only these groups on this cluster.
 # KAFKA_CLUSTER_1_CONSUMER_GROUPS=orders-consumer,payments-consumer
 # Optional: ignore these groups on this cluster.
 # KAFKA_CLUSTER_1_EXCLUDED_CONSUMER_GROUPS=console-consumer,test-group
 
 KAFKA_CLUSTER_2_NAME=prod-secondary
-KAFKA_CLUSTER_2_BROKERS=10.10.10.4:9092,10.10.10.5:9092,10.10.10.6:9092
+KAFKA_CLUSTER_2_BROKERS=broker4:9092,broker5:9092,broker6:9092
 ```
 
 Number the clusters sequentially from `1`. The **first missing `NAME` stops
@@ -179,7 +184,7 @@ KAFKA_ALERT_REQUEST_TIMEOUT_MS=10000
 sourced.
 
 ```bash
-KAFKA_CLUSTERS_JSON='[{"name":"prod-primary","brokers":["host1:9092","host2:9092"]},{"name":"prod-secondary","brokers":["host3:9092","host4:9092"]}]'
+KAFKA_CLUSTERS_JSON='[{"name":"prod-primary","brokers":["broker1:9092","broker2:9092"]},{"name":"prod-secondary","brokers":["broker3:9092","broker4:9092"]}]'
 ```
 
 Verify that clusters were loaded by checking the startup log:

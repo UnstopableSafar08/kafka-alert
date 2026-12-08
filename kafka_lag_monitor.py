@@ -136,64 +136,32 @@ def format_next_alert_fire(interval_seconds):
 # -----------------------------------------------------------------------------
 # KAFKA CLUSTERS
 # -----------------------------------------------------------------------------
-# Add one entry per Kafka cluster. Each cluster is checked independently and
-# produces its own email + Teams alert cards. Alert cards show only the cluster
-# name below - broker IPs are used internally and are never displayed.
+# Clusters are configured through environment variables, not in this file.
+# Define at least one cluster in .env (local runs) or in
+# /etc/sysconfig/kafka-alert (systemd). See .env.example for all options.
 #
-#   name                     : Unique display name shown on every alert card
-#   brokers                  : Bootstrap broker addresses for health checks and lag queries
-#   consumer_groups          : Optional per-cluster override. None = use the global list.
-#   excluded_consumer_groups : Optional list of groups to ignore. None = use the
-#                              global CONSUMER_GROUPS_TO_EXCLUDE list.
+#   KAFKA_CLUSTER_1_NAME=prod-primary
+#   KAFKA_CLUSTER_1_BROKERS=broker1:9092,broker2:9092,broker3:9092
+#   KAFKA_CLUSTER_2_NAME=prod-secondary
+#   KAFKA_CLUSTER_2_BROKERS=broker4:9092,broker5:9092,broker6:9092
 #
-# List all 3+ brokers per cluster so one failed broker does not make the whole
-# cluster unreachable.
+# Optional per-cluster keys:
+#   KAFKA_CLUSTER_N_SECURITY_PROTOCOL=SSL | SASL_PLAINTEXT | SASL_SSL
+#   KAFKA_CLUSTER_N_SASL_MECHANISM=PLAIN | SCRAM-SHA-256 | SCRAM-SHA-512
+#   KAFKA_CLUSTER_N_SASL_USERNAME=...
+#   KAFKA_CLUSTER_N_SASL_PASSWORD=...
+#   KAFKA_CLUSTER_N_SSL_CAFILE=/etc/kafka/ca.pem
+#   KAFKA_CLUSTER_N_SSL_CERTFILE=/etc/kafka/client.pem
+#   KAFKA_CLUSTER_N_SSL_KEYFILE=/etc/kafka/client.key
+#   KAFKA_CLUSTER_N_SSL_CHECK_HOSTNAME=true
+#   KAFKA_CLUSTER_N_CONSUMER_GROUPS=group1,group2
+#   KAFKA_CLUSTER_N_EXCLUDED_CONSUMER_GROUPS=console-consumer,test-group
 #
-# Optional per-cluster security overrides (default: plaintext, no auth):
-#   "security_protocol": "SSL" | "SASL_PLAINTEXT" | "SASL_SSL"
-#   "sasl_mechanism":    "PLAIN" | "SCRAM-SHA-256" | "SCRAM-SHA-512"
-#   "sasl_username":     "..."
-#   "sasl_password":     "..."   (prefer KAFKA_CLUSTERS_JSON / env over source)
-#   "ssl_cafile":        "/etc/kafka/ca.pem"
-#   "ssl_certfile":      "/etc/kafka/client.pem"  (mTLS, optional)
-#   "ssl_keyfile":       "/etc/kafka/client.key"  (mTLS, optional)
-#   "ssl_check_hostname": true
-KAFKA_CLUSTERS = [
-    {
-        "name": "prod-primary",
-        "brokers": [
-            "10.13.134.161:9092",
-            "10.13.134.162:9092",
-            "10.13.134.163:9092",
-        ],
-    },
-    {
-        "name": "prod-secondary",
-        "brokers": [
-            "10.10.10.4:9092",
-            "10.10.10.5:9092",
-            "10.10.10.6:9092",
-        ],
-    },    
-    # Example second cluster with SASL_SSL - uncomment and update:
-    # {
-    #     "name": "prod-secure",
-    #     "brokers": [
-    #         "10.13.134.181:9093",
-    #         "10.13.134.182:9093",
-    #         "10.13.134.183:9093",
-    #     ],
-    #     "security_protocol": "SASL_SSL",
-    #     "sasl_mechanism": "SCRAM-SHA-512",
-    #     "sasl_username": "kafka-alert",
-    #     "sasl_password": "REPLACE_ME",
-    #     "ssl_cafile": "/etc/kafka/ca.pem",
-    #     "ssl_check_hostname": True,
-    # },
-]
+# The list below is an advanced fallback for programmatic use. Keep it empty
+# so broker addresses and credentials stay out of source control.
+KAFKA_CLUSTERS = []
 
-# Optional: define clusters as JSON in the environment instead of editing this
-# file (keeps credentials out of source control when used with a secret store).
+# Optional: define clusters as a JSON array in the environment instead.
 # Example:
 #   KAFKA_CLUSTERS_JSON='[{"name":"prod","brokers":["b1:9093"],"security_protocol":"SASL_SSL",...}]'
 _clusters_json = os.environ.get("KAFKA_CLUSTERS_JSON", "").strip()
@@ -203,9 +171,9 @@ if _clusters_json:
         if isinstance(_parsed_clusters, list):
             KAFKA_CLUSTERS = _parsed_clusters
         else:
-            print("[CONFIG] KAFKA_CLUSTERS_JSON must be a JSON array - using built-in KAFKA_CLUSTERS")
+            print("[CONFIG] KAFKA_CLUSTERS_JSON must be a JSON array - using built-in fallback")
     except Exception as exc:
-        print(f"[CONFIG] Ignoring invalid KAFKA_CLUSTERS_JSON: {exc} - using built-in KAFKA_CLUSTERS")
+        print(f"[CONFIG] Ignoring invalid KAFKA_CLUSTERS_JSON: {exc} - using built-in fallback")
 
 # Consumer groups to monitor (set to None to monitor all groups, or specify list).
 # This applies to every cluster unless the cluster defines "consumer_groups".
