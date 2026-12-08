@@ -28,6 +28,16 @@ Consumer groups can be included or excluded globally or per cluster. All
 configuration is environment-based; the systemd service reads
 `/etc/sysconfig/kafka-alert`.
 
+Health checks at a glance:
+
+- Every configured broker is checked in parallel with a **10-second timeout**.
+- A broker is `reachable` when Kafka metadata access (`describe_cluster()`) succeeds.
+- Failures are classified as timeout, connection refused, DNS, auth, TLS, no brokers, or another connection error.
+- Cluster status is `healthy` (all brokers), `degraded` (some), or `down` (none).
+- A `down` cluster skips the lag scan for that cycle; other clusters continue.
+- Alerts fire on state changes, re-alert every 30 minutes, and send recovery notifications.
+- Not checked: ISR, under-replicated partitions, controller elections, disk, CPU, or memory.
+
 ## Contents
 
 | Path | Purpose |
