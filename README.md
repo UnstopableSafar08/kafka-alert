@@ -51,6 +51,38 @@ The bundle's own `install.sh` can also be run from a copied directory:
 sudo ./install.sh
 ```
 
+## Screenshots
+
+### Gmail alert
+
+Consumer group lag report delivered by email.
+
+![Gmail consumer group lag alert](images/gmail-alert.png)
+
+### Lag cleared
+
+Notification sent after a previously lagging group catches up.
+
+![Lag cleared notification](images/lag-cleared.png)
+
+### Teams alert
+
+The same lag report delivered as a Microsoft Teams Adaptive Card.
+
+![Microsoft Teams consumer group lag alert](images/teams-alert.png)
+
+### Test cluster down
+
+Broker health alert when all brokers in a cluster are unreachable.
+
+![Broker health alert for a down cluster](images/test-cluster-down.png)
+
+### Test cluster recovered
+
+Recovery notification when the brokers become reachable again.
+
+![Broker health alert for a recovered cluster](images/test-cluster-recovered.png)
+
 ## Configure
 
 From the repository root (or the copied bundle directory):
