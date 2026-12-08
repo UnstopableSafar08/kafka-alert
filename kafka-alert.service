@@ -1,0 +1,125 @@
+# =============================================================================
+# Kafka Multi-Cluster Lag & Broker Health Alert Monitor
+# Target: RHEL 9 / Rocky Linux 9 / AlmaLinux 9 / CentOS Stream 9 (systemd 252)
+# =============================================================================
+#
+# Install layout:
+#   /opt/kafka-alert/kafka_lag_monitor.py       application + venv
+#   /opt/kafka-alert/venv/                      Python virtual environment
+#   /var/lib/kafka-alert/logs/                  structured log file
+#   /var/lib/kafka-alert/state/                 state json + event spool
+#   /var/lib/kafka-alert/pid/                   PID dir (systemd tracks the PID)
+#   /etc/sysconfig/kafka-alert                  optional; required for SMTP/Teams config
+#
+# Online one-time setup (installs python3/pip and dependencies):
+#   sudo ./assets/install-online.sh
+#
+# Offline one-time setup (no internet required):
+#   sudo dnf install -y python3 python3-pip   # from an internal repo if available
+#   sudo ./assets/install-offline.sh
+#
+# Manual equivalent:
+#   sudo useradd --system --user-group --home-dir /var/lib/kafka-alert \
+#        --shell /sbin/nologin kafkaalert
+#   sudo mkdir -p /opt/kafka-alert
+#   sudo cp kafka_lag_monitor.py README.md /opt/kafka-alert/
+#   sudo cp -a assets /opt/kafka-alert/
+#   sudo python3 -m venv /opt/kafka-alert/venv
+#   sudo /opt/kafka-alert/venv/bin/pip install --no-index \
+#        --find-links /opt/kafka-alert/assets/wheels \
+#        -r /opt/kafka-alert/assets/requirements.txt
+#   sudo cp kafka-alert.service /etc/systemd/system/
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now kafka-alert
+#
+# This unit runs both jobs inside one process (--role all): the collector
+# checks broker health + lag every KAFKA_ALERT_COLLECT_INTERVAL seconds and the
+# alerter fires email/Teams notifications every KAFKA_ALERT_ALERT_INTERVAL
+# seconds. A single service is the simplest deployment.
+#
+# Optional /etc/sysconfig/kafka-alert (keeps secrets/config out of the script):
+#   KAFKA_ALERT_TIMEZONE="Asia/Kathmandu"
+#   KAFKA_ALERT_COLLECT_INTERVAL="5"
+#   KAFKA_ALERT_ALERT_INTERVAL="300"
+#   KAFKA_ALERT_SMTP_SERVER="mail.internal.example.com"
+#   KAFKA_ALERT_SMTP_PORT_PRIMARY="25"
+#   KAFKA_ALERT_SMTP_PORT_FALLBACK="25"
+#   KAFKA_ALERT_EMAIL_ENABLED="true"
+#   KAFKA_ALERT_SMTP_USERNAME=""
+#   KAFKA_ALERT_SMTP_PASSWORD=""
+#   KAFKA_ALERT_SMTP_VERIFY_TLS="true"
+#   KAFKA_ALERT_SMTP_ALLOW_INSECURE_AUTH="false"
+#   KAFKA_ALERT_SMTP_TIMEOUT="30"
+#   KAFKA_ALERT_EMAIL_FROM="kafka-alerts@example.com"
+#   KAFKA_ALERT_EMAIL_TO="ops@example.com"
+#   KAFKA_ALERT_TEAMS_ENABLED="false"
+#   KAFKA_ALERT_TEAMS_WEBHOOK_URL="https://..."
+#   KAFKA_ALERT_TEAMS_TIMEOUT="15"
+#
+# Kafka TLS/SASL examples (default is PLAINTEXT with no auth):
+#   KAFKA_ALERT_SECURITY_PROTOCOL="SASL_SSL"
+#   KAFKA_ALERT_SASL_MECHANISM="SCRAM-SHA-512"
+#   KAFKA_ALERT_SASL_USERNAME="kafka-alert"
+#   KAFKA_ALERT_SASL_PASSWORD="..."
+#   KAFKA_ALERT_SSL_CAFILE="/etc/kafka/ca.pem"
+#
+# SELinux (EL9 enforcing): relabel the application directory after copying:
+#   sudo restorecon -Rv /opt/kafka-alert /etc/systemd/system/kafka-alert.service
+#
+# Logs:
+#   journalctl -u kafka-alert -f
+# =============================================================================
+
+[Unit]
+Description=Kafka Multi-Cluster Lag and Broker Health Alert Monitor
+Documentation=file:///opt/kafka-alert/README.md
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+Type=simple
+User=kafkaalert
+Group=kafkaalert
+WorkingDirectory=/opt/kafka-alert
+StateDirectory=kafka-alert
+StateDirectoryMode=0750
+
+Environment=PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 KAFKA_ALERT_LOG_FILE=/var/lib/kafka-alert/logs/kafka_lag_monitor.log KAFKA_ALERT_EVENT_DIR=/var/lib/kafka-alert/state/events KAFKA_ALERT_FIRE_STATE_FILE=/var/lib/kafka-alert/state/kafka_alert_fire_state.json
+EnvironmentFile=-/etc/sysconfig/kafka-alert
+
+ExecStart=/opt/kafka-alert/venv/bin/python3 /opt/kafka-alert/kafka_lag_monitor.py --role all
+
+# Restart on crashes, but avoid a tight restart loop on bad configuration.
+Restart=on-failure
+RestartSec=10
+TimeoutStopSec=30
+KillSignal=SIGINT
+
+# --- Hardening (EL9 / systemd 252) ------------------------------------------
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+ProcSubset=pid
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+CapabilityBoundingSet=
+AmbientCapabilities=
+UMask=0027
+
+[Install]
+WantedBy=multi-user.target

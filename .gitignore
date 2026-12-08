@@ -1,0 +1,56 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Virtual environments
+venv/
+.env
+.venv
+
+# Runtime directories (auto-generated at runtime)
+logs/
+pid/
+state/
+
+# State files (legacy root-level locations)
+kafka_lag_monitor_state.json
+kafka_broker_health_state.json
+kafka_alert_fire_state.json
+kafka_alert_events/
+*.state.json
+
+# Logs
+*.log
+kafka_lag_monitor.log
+
+# PID files
+*.pid
+
+# Test credentials (never commit real credentials)
+test-cred.txt
+
+# OS
+.DS_Store
+Thumbs.db
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# Distribution / packaging
+dist/
+build/
+*.egg-info/
+
+# Temporary files
+*.tmp
+*.temp
+
+# test credentials (never commit real credentials)
+test-cred.txt
+todo.txt
+
+kafka.zip
