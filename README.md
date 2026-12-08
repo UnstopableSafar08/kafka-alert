@@ -3,6 +3,31 @@
 Self-contained deployment bundle for EL9. See [INSTALLATION.md](INSTALLATION.md)
 for the full guide.
 
+## Overview
+
+This project is a Python service that monitors one or more Kafka clusters and
+alerts operators about consumer-group lag and broker connectivity problems. It
+runs as a single systemd service with two internal jobs:
+
+- **Collector** — every `KAFKA_ALERT_COLLECT_INTERVAL` seconds (default `5`),
+  checks broker connectivity for each configured cluster and, when the cluster
+  is reachable, calculates consumer-group lag from
+  `end_offset - committed_offset` for every partition. Results are written
+  atomically to a local event spool.
+- **Alerter** — every `KAFKA_ALERT_ALERT_INTERVAL` seconds (default `300`),
+  reads the newest event per cluster, applies alert, re-alert, and resolution
+  rules, and sends email and Microsoft Teams cards.
+
+Each cluster is monitored independently with its own state, so one unreachable
+cluster does not stop checks for the others. The monitor sends separate alert
+cards per cluster, shows only the cluster name (never broker IP addresses),
+suppresses duplicate alerts, and sends recovery notifications when lag clears or
+brokers become reachable again.
+
+Consumer groups can be included or excluded globally or per cluster. All
+configuration is environment-based; the systemd service reads
+`/etc/sysconfig/kafka-alert`.
+
 ## Contents
 
 | Path | Purpose |
@@ -50,38 +75,6 @@ The bundle's own `install.sh` can also be run from a copied directory:
 ```bash
 sudo ./install.sh
 ```
-
-## Screenshots
-
-### Gmail alert
-
-Consumer group lag report delivered by email.
-
-![Gmail consumer group lag alert](images/gmail-alert.png)
-
-### Lag cleared
-
-Notification sent after a previously lagging group catches up.
-
-![Lag cleared notification](images/lag-cleared.png)
-
-### Teams alert
-
-The same lag report delivered as a Microsoft Teams Adaptive Card.
-
-![Microsoft Teams consumer group lag alert](images/teams-alert.png)
-
-### Test cluster down
-
-Broker health alert when all brokers in a cluster are unreachable.
-
-![Broker health alert for a down cluster](images/test-cluster-down.png)
-
-### Test cluster recovered
-
-Recovery notification when the brokers become reachable again.
-
-![Broker health alert for a recovered cluster](images/test-cluster-recovered.png)
 
 ## Configure
 
@@ -270,3 +263,35 @@ sudo ./uninstall.sh --systemd
 ./uninstall.sh --local --keep-data
 sudo ./uninstall.sh --systemd --yes
 ```
+
+## Screenshots
+
+### Gmail alert
+
+Consumer group lag report delivered by email.
+
+![Gmail consumer group lag alert](images/gmail-alert.png)
+
+### Lag cleared
+
+Notification sent after a previously lagging group catches up.
+
+![Lag cleared notification](images/lag-cleared.png)
+
+### Teams alert
+
+The same lag report delivered as a Microsoft Teams Adaptive Card.
+
+![Microsoft Teams consumer group lag alert](images/teams-alert.png)
+
+### Test cluster down
+
+Broker health alert when all brokers in a cluster are unreachable.
+
+![Broker health alert for a down cluster](images/test-cluster-down.png)
+
+### Test cluster recovered
+
+Recovery notification when the brokers become reachable again.
+
+![Broker health alert for a recovered cluster](images/test-cluster-recovered.png)
